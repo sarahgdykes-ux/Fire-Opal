@@ -4,6 +4,7 @@ members = [
     "engine-core",
     "engine-ecs",
     "engine-graphics",
+    "engine-tilemap",
     "engine-physics",
     "engine-input",
     "engine-ui",
@@ -11,6 +12,10 @@ members = [
     "examples/platformer",
 ]
 resolver = "2"
+
+# Software rendering is far too slow with no optimization at all.
+[profile.dev]
+opt-level = 1
 
 [workspace.package]
 version = "0.1.0"

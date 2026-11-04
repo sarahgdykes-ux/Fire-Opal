@@ -370,6 +370,7 @@ dependencies = [
  "engine-graphics",
  "engine-input",
  "engine-physics",
+ "engine-tilemap",
  "engine-ui",
  "softbuffer",
  "winit",
@@ -406,6 +407,14 @@ name = "engine-physics"
 version = "0.1.0"
 dependencies = [
  "engine-core",
+]
+
+[[package]]
+name = "engine-tilemap"
+version = "0.1.0"
+dependencies = [
+ "engine-core",
+ "engine-graphics",
 ]
 
 [[package]]

@@ -86,47 +86,62 @@ impl Texture {
         }
     }
 
+    /// Loads a PNG file. Indexed, 16-bit and low-bit-depth images are all
+    /// converted to 8-bit RGBA internally, so every valid PNG loads correctly.
     pub fn load_png<P: AsRef<Path>>(path: P) -> Result<Self, Box<dyn std::error::Error>> {
-        let decoder = png::Decoder::new(std::fs::File::open(path)?);
+        Self::from_png_reader(std::fs::File::open(path)?)
+    }
+
+    /// Decodes a PNG from memory, e.g. `Texture::from_png_bytes(include_bytes!("tiles.png"))`.
+    pub fn from_png_bytes(bytes: &[u8]) -> Result<Self, Box<dyn std::error::Error>> {
+        Self::from_png_reader(std::io::Cursor::new(bytes))
+    }
+
+    fn from_png_reader<R: std::io::Read>(reader: R) -> Result<Self, Box<dyn std::error::Error>> {
+        let mut decoder = png::Decoder::new(reader);
+        // EXPAND: palette -> RGB(A), tRNS -> alpha, 1/2/4-bit gray -> 8-bit.
+        // STRIP_16: 16-bit channels -> 8-bit. After this only 8-bit
+        // Gray / GrayAlpha / Rgb / Rgba can come out.
+        decoder.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
         let mut reader = decoder.read_info()?;
         let mut buf = vec![0; reader.output_buffer_size()];
         let info = reader.next_frame(&mut buf)?;
+        let buf = &buf[..info.buffer_size()];
 
-        let mut pixels = Vec::with_capacity((info.width * info.height) as usize);
+        let expected = info.width as usize * info.height as usize;
+        let mut pixels = Vec::with_capacity(expected);
 
         match info.color_type {
             png::ColorType::Rgb => {
-                for chunk in buf.chunks(3) {
-                    pixels.push(Color::rgb(
-                        chunk[0] as f32 / 255.0,
-                        chunk[1] as f32 / 255.0,
-                        chunk[2] as f32 / 255.0,
-                    ));
+                for chunk in buf.chunks_exact(3) {
+                    pixels.push(Color::from_rgba_u8(chunk[0], chunk[1], chunk[2], 255));
                 }
             }
             png::ColorType::Rgba => {
-                for chunk in buf.chunks(4) {
-                    pixels.push(Color::new(
-                        chunk[0] as f32 / 255.0,
-                        chunk[1] as f32 / 255.0,
-                        chunk[2] as f32 / 255.0,
-                        chunk[3] as f32 / 255.0,
-                    ));
+                for chunk in buf.chunks_exact(4) {
+                    pixels.push(Color::from_rgba_u8(chunk[0], chunk[1], chunk[2], chunk[3]));
                 }
             }
             png::ColorType::Grayscale => {
-                for byte in buf {
-                    let val = byte as f32 / 255.0;
-                    pixels.push(Color::rgb(val, val, val));
+                for &v in buf {
+                    pixels.push(Color::from_rgba_u8(v, v, v, 255));
                 }
             }
             png::ColorType::GrayscaleAlpha => {
-                for chunk in buf.chunks(2) {
-                    let val = chunk[0] as f32 / 255.0;
-                    pixels.push(Color::new(val, val, val, chunk[1] as f32 / 255.0));
+                for chunk in buf.chunks_exact(2) {
+                    pixels.push(Color::from_rgba_u8(chunk[0], chunk[0], chunk[0], chunk[1]));
                 }
             }
-            _ => return Err("Unsupported color type".into()),
+            png::ColorType::Indexed => return Err("indexed PNG was not expanded".into()),
+        }
+
+        if pixels.len() != expected {
+            return Err(format!(
+                "PNG decoded to {} pixels, expected {}",
+                pixels.len(),
+                expected
+            )
+            .into());
         }
 
         Ok(Self::from_pixels(info.width, info.height, pixels))
@@ -205,5 +220,93 @@ mod tests {
         // destination slice shorter than claimed: must not panic
         let mut short = vec![0u32; 3];
         tex.blit_to_u32(&mut short, 4, 4);
+    }
+
+    // ---- PNG decoding ----
+
+    fn encode_png(
+        w: u32,
+        h: u32,
+        color: png::ColorType,
+        depth: png::BitDepth,
+        palette: Option<Vec<u8>>,
+        trns: Option<Vec<u8>>,
+        data: &[u8],
+    ) -> Vec<u8> {
+        let mut out = Vec::new();
+        {
+            let mut enc = png::Encoder::new(&mut out, w, h);
+            enc.set_color(color);
+            enc.set_depth(depth);
+            if let Some(p) = palette {
+                enc.set_palette(p);
+            }
+            if let Some(t) = trns {
+                enc.set_trns(t);
+            }
+            let mut writer = enc.write_header().unwrap();
+            writer.write_image_data(data).unwrap();
+        }
+        out
+    }
+
+    #[test]
+    fn test_png_rgba8_round_trip() {
+        let bytes = encode_png(
+            2, 1, png::ColorType::Rgba, png::BitDepth::Eight, None, None,
+            &[255, 0, 0, 255, 0, 255, 0, 128],
+        );
+        let tex = Texture::from_png_bytes(&bytes).unwrap();
+        assert_eq!((tex.width, tex.height), (2, 1));
+        assert_eq!(tex.get_pixel(0, 0), Some(Color::from_rgba_u8(255, 0, 0, 255)));
+        assert_eq!(tex.get_pixel(1, 0), Some(Color::from_rgba_u8(0, 255, 0, 128)));
+    }
+
+    #[test]
+    fn test_png_indexed_with_transparency() {
+        let bytes = encode_png(
+            2, 1, png::ColorType::Indexed, png::BitDepth::Eight,
+            Some(vec![255, 0, 0, 0, 0, 255]),
+            Some(vec![255, 0]), // palette entry 1 is fully transparent
+            &[0, 1],
+        );
+        let tex = Texture::from_png_bytes(&bytes).unwrap();
+        assert_eq!(tex.data.len(), 2);
+        assert_eq!(tex.get_pixel(0, 0), Some(Color::from_rgba_u8(255, 0, 0, 255)));
+        assert_eq!(tex.get_pixel(1, 0).unwrap().a, 0.0);
+    }
+
+    #[test]
+    fn test_png_16_bit_is_downconverted() {
+        let bytes = encode_png(
+            2, 1, png::ColorType::Rgba, png::BitDepth::Sixteen, None, None,
+            &[255, 255, 0, 0, 0, 0, 255, 255, 0, 0, 0, 0, 255, 255, 255, 255],
+        );
+        let tex = Texture::from_png_bytes(&bytes).unwrap();
+        assert_eq!(tex.data.len(), 2);
+        assert_eq!(tex.get_pixel(0, 0), Some(Color::from_rgba_u8(255, 0, 0, 255))); // red
+        assert_eq!(tex.get_pixel(1, 0), Some(Color::from_rgba_u8(0, 0, 255, 255))); // blue
+    }
+
+    #[test]
+    fn test_png_one_bit_gray_has_full_pixel_count() {
+        let bytes = encode_png(
+            8, 1, png::ColorType::Grayscale, png::BitDepth::One, None, None,
+            &[0b1010_0000],
+        );
+        let tex = Texture::from_png_bytes(&bytes).unwrap();
+        assert_eq!(tex.data.len(), 8);
+        assert_eq!(tex.get_pixel(0, 0), Some(Color::WHITE));
+        assert_eq!(tex.get_pixel(1, 0), Some(Color::BLACK));
+        assert_eq!(tex.get_pixel(2, 0), Some(Color::WHITE));
+        assert!(tex.get_pixel(7, 0).is_some());
+    }
+
+    #[test]
+    fn test_png_garbage_is_an_error_not_a_panic() {
+        assert!(Texture::from_png_bytes(&[]).is_err());
+        assert!(Texture::from_png_bytes(b"not a png at all").is_err());
+        let good = encode_png(2, 1, png::ColorType::Rgba, png::BitDepth::Eight, None, None, &[0; 8]);
+        assert!(Texture::from_png_bytes(&good[..good.len() / 2]).is_err());
     }
 }

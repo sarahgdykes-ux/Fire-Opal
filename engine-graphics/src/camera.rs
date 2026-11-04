@@ -97,6 +97,25 @@ impl Camera {
         view_bounds.intersects(world_rect)
     }
 
+    /// Keeps the visible area inside `bounds` (e.g. the level), so the camera
+    /// never shows empty space past the edges. If the view is larger than the
+    /// bounds on an axis, the camera is centered on that axis instead.
+    /// Uses the current zoom and viewport (and rotation, via `world_bounds`).
+    pub fn clamp_to(&mut self, bounds: Rect) {
+        let half = self.world_bounds().size() * 0.5;
+        let clamp_axis = |pos: f32, min: f32, max: f32, half: f32| -> f32 {
+            if max - min <= 2.0 * half {
+                (min + max) * 0.5
+            } else {
+                pos.clamp(min + half, max - half)
+            }
+        };
+        self.position = Vec2::new(
+            clamp_axis(self.position.x, bounds.min.x, bounds.max.x, half.x),
+            clamp_axis(self.position.y, bounds.min.y, bounds.max.y, half.y),
+        );
+    }
+
     /// Moves a fixed fraction of the way to `target` per call. The speed depends
     /// on how often it is called; prefer `follow_smooth` for per-frame use.
     pub fn follow(&mut self, target: Vec2, lerp_factor: f32) {
@@ -228,5 +247,40 @@ mod tests {
 
         assert!((one_step.position().x - two_steps.position().x).abs() < 1e-3);
         assert!(one_step.position().x > 0.0 && one_step.position().x < 100.0);
+    }
+
+    #[test]
+    fn test_clamp_to_keeps_view_inside_bounds() {
+        let level = Rect::new(Vec2::new(0.0, 0.0), Vec2::new(2000.0, 1000.0));
+        let mut cam = Camera::new(800.0, 600.0);
+
+        cam.set_position(Vec2::new(-500.0, -500.0));
+        cam.clamp_to(level);
+        assert_eq!(cam.position(), Vec2::new(400.0, 300.0));
+
+        cam.set_position(Vec2::new(5000.0, 5000.0));
+        cam.clamp_to(level);
+        assert_eq!(cam.position(), Vec2::new(1600.0, 700.0));
+
+        // already inside: untouched
+        cam.set_position(Vec2::new(1000.0, 500.0));
+        cam.clamp_to(level);
+        assert_eq!(cam.position(), Vec2::new(1000.0, 500.0));
+    }
+
+    #[test]
+    fn test_clamp_to_respects_zoom_and_centers_small_levels() {
+        let level = Rect::new(Vec2::new(0.0, 0.0), Vec2::new(2000.0, 1000.0));
+        let mut cam = Camera::new(800.0, 600.0);
+        cam.set_zoom(2.0); // sees 400x300 world units
+        cam.set_position(Vec2::new(0.0, 0.0));
+        cam.clamp_to(level);
+        assert_eq!(cam.position(), Vec2::new(200.0, 150.0));
+
+        // level smaller than the view on Y: centered there, clamped on X
+        let small = Rect::new(Vec2::new(0.0, 0.0), Vec2::new(2000.0, 100.0));
+        cam.set_position(Vec2::new(5000.0, 5000.0));
+        cam.clamp_to(small);
+        assert_eq!(cam.position(), Vec2::new(1800.0, 50.0));
     }
 }

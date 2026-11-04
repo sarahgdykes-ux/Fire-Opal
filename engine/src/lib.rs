@@ -17,6 +17,10 @@ use engine_ui::UIManager;
 // Re-export commonly used types
 pub use engine_input::InputAction;
 pub use engine_ui::{Button, Label, Panel, UIElementId, UIElementKind};
+pub use engine_graphics::{
+    Animation, AnimationFrame, AnimationPlayMode, Animator, Sprite, SpriteBatch, SpriteSheet, Texture,
+};
+pub use engine_tilemap::{MoveResult, TileId, TileLayer, TileMap, TileMapError, Tileset};
 
 pub struct Engine {
     window: Option<Arc<Window>>,

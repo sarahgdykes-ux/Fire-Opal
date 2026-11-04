@@ -1,6 +1,7 @@
 use engine_core::{Color, Vec2, Rect};
 use crate::camera::Camera;
 use crate::font::{self, GLYPH_SIZE};
+use crate::sprite::{Sprite, SpriteBatch};
 use crate::texture::Texture;
 
 pub struct Renderer {
@@ -269,6 +270,91 @@ impl Renderer {
             for px in x0..x1 {
                 self.put_pixel(px as u32, py as u32, color);
             }
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Sprites
+    // ------------------------------------------------------------------
+
+    /// Draws a sprite in world space as seen by `camera`. Position, scale,
+    /// pivot, rotation, flips, source region and tint are all honoured, and the
+    /// camera's zoom and rotation apply on top. Texels are sampled
+    /// nearest-neighbour (crisp pixel art) and transparent texels let the
+    /// background show through; translucent ones blend.
+    ///
+    /// Only pixels covered by the sprite *and* on screen are visited, so
+    /// off-screen or enormous sprites cost almost nothing. Invisible sprites
+    /// and ones that can't be drawn (zero scale, empty region, NaN) are skipped.
+    pub fn draw_sprite(&mut self, camera: &Camera, sprite: &Sprite) {
+        if !sprite.visible {
+            return;
+        }
+        let Some(resolved) = sprite.resolve() else {
+            return;
+        };
+        let tint = sprite.color;
+        if !(tint.a > 0.0) {
+            return; // fully transparent (or NaN)
+        }
+
+        let (rx, ry, rw, rh) = (resolved.x, resolved.y, resolved.width, resolved.height);
+        let texel_to_screen = camera.view_matrix().mul(resolved.texel_to_world);
+
+        // Screen-space bounding box of the quad, clamped to the framebuffer.
+        let (w, h) = (rw as f32, rh as f32);
+        let corners = [
+            texel_to_screen.transform_point(Vec2::new(0.0, 0.0)),
+            texel_to_screen.transform_point(Vec2::new(w, 0.0)),
+            texel_to_screen.transform_point(Vec2::new(w, h)),
+            texel_to_screen.transform_point(Vec2::new(0.0, h)),
+        ];
+        let mut lo = corners[0];
+        let mut hi = corners[0];
+        for c in &corners[1..] {
+            lo = Vec2::new(lo.x.min(c.x), lo.y.min(c.y));
+            hi = Vec2::new(hi.x.max(c.x), hi.y.max(c.y));
+        }
+        if !(lo.x.is_finite() && lo.y.is_finite() && hi.x.is_finite() && hi.y.is_finite()) {
+            return;
+        }
+        let x0 = lo.x.floor().max(0.0) as u32;
+        let y0 = lo.y.floor().max(0.0) as u32;
+        let x1 = (hi.x.ceil().max(0.0) as u32).min(self.framebuffer.width);
+        let y1 = (hi.y.ceil().max(0.0) as u32).min(self.framebuffer.height);
+        if x0 >= x1 || y0 >= y1 {
+            return;
+        }
+
+        let screen_to_texel = texel_to_screen.inverse();
+        let texture = &sprite.texture;
+
+        for y in y0..y1 {
+            for x in x0..x1 {
+                let t = screen_to_texel.transform_point(Vec2::new(x as f32 + 0.5, y as f32 + 0.5));
+                if !(t.x >= 0.0 && t.y >= 0.0 && t.x < w && t.y < h) {
+                    continue;
+                }
+                let texel = texture.get_pixel(rx + t.x as u32, ry + t.y as u32);
+                let Some(c) = texel else {
+                    continue;
+                };
+                if c.a <= 0.0 {
+                    continue;
+                }
+                let color = Color::new(c.r * tint.r, c.g * tint.g, c.b * tint.b, c.a * tint.a);
+                self.set_pixel(x as i32, y as i32, color);
+            }
+        }
+    }
+
+    /// Draws every visible sprite of `batch`, lowest `z_index` first. Sprites
+    /// with equal z keep the order they were added in.
+    pub fn draw_sprite_batch(&mut self, camera: &Camera, batch: &SpriteBatch) {
+        let mut order: Vec<&Sprite> = batch.iter().filter(|s| s.visible).collect();
+        order.sort_by(|a, b| a.z_index.total_cmp(&b.z_index)); // stable
+        for sprite in order {
+            self.draw_sprite(camera, sprite);
         }
     }
 
@@ -723,5 +809,320 @@ mod tests {
         r.fill_rect(Rect::from_min_size(Vec2::ZERO, Vec2::new(10.0, 10.0)), Color::TRANSPARENT);
         r.set_pixel(1, 1, Color::TRANSPARENT);
         assert_eq!(count(&r, Color::BLUE), 100);
+    }
+
+    // ---- sprites ----
+
+    use crate::sprite::{Sprite, SpriteBatch};
+
+    fn px(r: &Renderer, x: u32, y: u32) -> Color {
+        r.framebuffer().get_pixel(x, y).unwrap()
+    }
+
+    /// 2x2 texture: red, green / blue, yellow.
+    fn quad_texture() -> Texture {
+        let mut t = Texture::new(2, 2);
+        t.set_pixel(0, 0, Color::RED);
+        t.set_pixel(1, 0, Color::GREEN);
+        t.set_pixel(0, 1, Color::BLUE);
+        t.set_pixel(1, 1, Color::YELLOW);
+        t
+    }
+
+    fn solid(w: u32, h: u32, c: Color) -> Texture {
+        let mut t = Texture::new(w, h);
+        t.clear(c);
+        t
+    }
+
+    /// 32x32 screen where world coordinates equal screen coordinates.
+    fn sprite_view() -> (Renderer, Camera) {
+        let mut r = Renderer::new(32, 32);
+        r.set_clear_color(Color::BLACK);
+        r.clear();
+        let mut cam = Camera::new(32.0, 32.0);
+        cam.set_position(Vec2::new(16.0, 16.0));
+        (r, cam)
+    }
+
+    #[test]
+    fn test_sprite_texels_land_in_the_right_quadrants() {
+        let (mut r, cam) = sprite_view();
+        let s = Sprite::new(quad_texture())
+            .with_position(Vec2::new(4.0, 4.0))
+            .with_pivot(Vec2::ZERO)
+            .with_scale(Vec2::new(4.0, 4.0));
+        r.draw_sprite(&cam, &s);
+
+        assert_eq!(px(&r, 5, 5), Color::RED);
+        assert_eq!(px(&r, 9, 5), Color::GREEN);
+        assert_eq!(px(&r, 5, 9), Color::BLUE);
+        assert_eq!(px(&r, 9, 9), Color::YELLOW);
+        assert_eq!(px(&r, 3, 3), Color::BLACK);
+        assert_eq!(px(&r, 12, 12), Color::BLACK);
+        assert_eq!(count(&r, Color::BLACK), 32 * 32 - 64);
+    }
+
+    #[test]
+    fn test_sprite_is_centered_on_its_position_by_default() {
+        let (mut r, cam) = sprite_view();
+        let s = Sprite::new(quad_texture())
+            .with_position(Vec2::new(16.0, 16.0))
+            .with_scale(Vec2::new(2.0, 2.0));
+        r.draw_sprite(&cam, &s);
+        assert_eq!(px(&r, 14, 14), Color::RED);
+        assert_eq!(px(&r, 17, 17), Color::YELLOW);
+        assert_eq!(px(&r, 13, 14), Color::BLACK);
+        assert_eq!(px(&r, 18, 17), Color::BLACK);
+    }
+
+    #[test]
+    fn test_bottom_centre_pivot_stands_on_the_position() {
+        let (mut r, cam) = sprite_view();
+        let s = Sprite::new(solid(4, 6, Color::RED))
+            .with_position(Vec2::new(16.0, 20.0))
+            .with_pivot(Vec2::new(0.5, 1.0));
+        r.draw_sprite(&cam, &s);
+        assert_eq!(px(&r, 16, 19), Color::RED); // last row sits just above y = 20
+        assert_eq!(px(&r, 16, 20), Color::BLACK);
+        assert_eq!(px(&r, 16, 14), Color::RED); // top row at y = 14
+        assert_eq!(px(&r, 16, 13), Color::BLACK);
+        assert_eq!(count(&r, Color::RED), 4 * 6);
+    }
+
+    #[test]
+    fn test_flips_mirror_about_the_pivot() {
+        let (mut r, cam) = sprite_view();
+        let mut s = Sprite::new(quad_texture())
+            .with_position(Vec2::new(16.0, 16.0))
+            .with_pivot(Vec2::ZERO)
+            .with_scale(Vec2::new(2.0, 2.0));
+        s.flip_x = true;
+        r.draw_sprite(&cam, &s);
+        // flipped about the top-left pivot: spans x 12..16, y 16..20, green on the left
+        assert_eq!(px(&r, 12, 16), Color::GREEN);
+        assert_eq!(px(&r, 15, 16), Color::RED);
+        assert_eq!(px(&r, 12, 19), Color::YELLOW);
+        assert_eq!(px(&r, 15, 19), Color::BLUE);
+
+        let (mut r2, cam2) = sprite_view();
+        s.flip_x = false;
+        s.flip_y = true;
+        r2.draw_sprite(&cam2, &s);
+        // spans x 16..20, y 12..16, blue/yellow row on top
+        assert_eq!(px(&r2, 16, 12), Color::BLUE);
+        assert_eq!(px(&r2, 19, 12), Color::YELLOW);
+        assert_eq!(px(&r2, 16, 15), Color::RED);
+    }
+
+    #[test]
+    fn test_rotation_is_clockwise_about_the_pivot() {
+        let (mut r, cam) = sprite_view();
+        let mut s = Sprite::new(quad_texture())
+            .with_position(Vec2::new(16.0, 16.0))
+            .with_pivot(Vec2::ZERO)
+            .with_scale(Vec2::new(4.0, 4.0));
+        s.rotation = std::f32::consts::FRAC_PI_2;
+        r.draw_sprite(&cam, &s);
+        // a quarter turn clockwise: the footprint swings to x 8..16, y 16..24
+        assert_eq!(px(&r, 14, 18), Color::RED); // top-left texel now top-right
+        assert_eq!(px(&r, 14, 22), Color::GREEN); // top-right texel now bottom-right
+        assert_eq!(px(&r, 10, 18), Color::BLUE);
+        assert_eq!(px(&r, 10, 22), Color::YELLOW);
+        assert_eq!(count(&r, Color::BLACK), 32 * 32 - 64);
+    }
+
+    #[test]
+    fn test_rotated_sprite_keeps_its_area() {
+        let (mut r, cam) = sprite_view();
+        let mut s = Sprite::new(solid(8, 8, Color::RED)).with_position(Vec2::new(16.0, 16.0));
+        s.rotation = std::f32::consts::FRAC_PI_4;
+        r.draw_sprite(&cam, &s);
+        let n = count(&r, Color::RED) as f32;
+        assert!((n - 64.0).abs() < 6.0, "area was {n}");
+        assert_eq!(px(&r, 16, 16), Color::RED);
+        assert_eq!(px(&r, 12, 12), Color::BLACK); // the unrotated corner is now empty
+    }
+
+    #[test]
+    fn test_source_region_selects_a_sheet_frame() {
+        let mut sheet = Texture::new(4, 2);
+        for y in 0..2 {
+            for x in 0..2 {
+                sheet.set_pixel(x, y, Color::RED);
+                sheet.set_pixel(x + 2, y, Color::GREEN);
+            }
+        }
+        let (mut r, cam) = sprite_view();
+        let s = Sprite::new(sheet)
+            .with_source(Rect::from_min_size(Vec2::new(2.0, 0.0), Vec2::new(2.0, 2.0)))
+            .with_position(Vec2::new(16.0, 16.0))
+            .with_scale(Vec2::new(3.0, 3.0));
+        r.draw_sprite(&cam, &s);
+        assert_eq!(count(&r, Color::GREEN), 6 * 6);
+        assert_eq!(count(&r, Color::RED), 0);
+    }
+
+    #[test]
+    fn test_tint_multiplies_and_alpha_fades() {
+        let (mut r, cam) = sprite_view();
+        let mut s = Sprite::new(solid(2, 2, Color::WHITE)).with_position(Vec2::new(8.0, 8.0));
+        s.color = Color::new(1.0, 0.0, 0.5, 0.5);
+        r.draw_sprite(&cam, &s);
+        let p = px(&r, 8, 8);
+        assert!((p.r - 0.5).abs() < 1e-5 && p.g == 0.0 && (p.b - 0.25).abs() < 1e-5, "{:?}", p);
+
+        // a tint of alpha 0 draws nothing
+        let (mut r2, cam2) = sprite_view();
+        s.color = Color::new(1.0, 1.0, 1.0, 0.0);
+        r2.draw_sprite(&cam2, &s);
+        assert_eq!(count(&r2, Color::BLACK), 32 * 32);
+    }
+
+    #[test]
+    fn test_transparent_texels_show_the_background() {
+        let mut t = Texture::new(2, 1);
+        t.set_pixel(0, 0, Color::TRANSPARENT);
+        t.set_pixel(1, 0, Color::RED);
+        let (mut r, cam) = sprite_view();
+        r.fill_rect(Rect::from_min_size(Vec2::ZERO, Vec2::new(32.0, 32.0)), Color::BLUE);
+        let s = Sprite::new(t).with_position(Vec2::new(10.0, 10.0)).with_pivot(Vec2::ZERO);
+        r.draw_sprite(&cam, &s);
+        assert_eq!(px(&r, 10, 10), Color::BLUE);
+        assert_eq!(px(&r, 11, 10), Color::RED);
+    }
+
+    #[test]
+    fn test_camera_position_zoom_and_rotation_apply_to_sprites() {
+        let s = Sprite::new(solid(2, 2, Color::RED)).with_position(Vec2::new(16.0, 16.0));
+
+        // zoom 2: a 2x2 sprite covers 4x4 pixels
+        let (mut r, mut cam) = sprite_view();
+        cam.set_zoom(2.0);
+        r.draw_sprite(&cam, &s);
+        assert_eq!(count(&r, Color::RED), 16);
+
+        // panning the camera right moves the sprite left on screen
+        let (mut r2, mut cam2) = sprite_view();
+        cam2.set_position(Vec2::new(26.0, 16.0));
+        r2.draw_sprite(&cam2, &s);
+        assert_eq!(px(&r2, 6, 16), Color::RED);
+        assert_eq!(px(&r2, 16, 16), Color::BLACK);
+
+        // a rotated camera turns the sprite with the view
+        let wide = Sprite::new(solid(8, 2, Color::RED)).with_position(Vec2::new(16.0, 16.0));
+        let (mut r3, mut cam3) = sprite_view();
+        cam3.set_rotation(std::f32::consts::FRAC_PI_2);
+        r3.draw_sprite(&cam3, &wide);
+        assert_eq!(px(&r3, 16, 19), Color::RED); // now tall instead of wide
+        assert_eq!(px(&r3, 19, 16), Color::BLACK);
+    }
+
+    #[test]
+    fn test_undrawable_sprites_draw_nothing_and_do_not_panic() {
+        let (mut r, cam) = sprite_view();
+        let base = Sprite::new(solid(4, 4, Color::RED)).with_position(Vec2::new(16.0, 16.0));
+
+        let mut hidden = base.clone();
+        hidden.visible = false;
+        let mut zero_scale = base.clone();
+        zero_scale.scale = Vec2::new(0.0, 1.0);
+        let mut nan_pos = base.clone();
+        nan_pos.position = Vec2::new(f32::NAN, 0.0);
+        let mut inf_scale = base.clone();
+        inf_scale.scale = Vec2::new(f32::INFINITY, 1.0);
+        let mut empty_region = base.clone();
+        empty_region.source = Some(Rect::from_min_size(Vec2::new(99.0, 99.0), Vec2::new(4.0, 4.0)));
+        let mut far = base.clone();
+        far.position = Vec2::new(1.0e9, -1.0e9);
+        let no_texels = Sprite::new(Texture::new(0, 0));
+
+        for s in [hidden, zero_scale, nan_pos, inf_scale, empty_region, far, no_texels] {
+            r.draw_sprite(&cam, &s);
+        }
+        assert_eq!(count(&r, Color::BLACK), 32 * 32);
+    }
+
+    #[test]
+    fn test_enormous_sprites_are_bounded_by_the_screen() {
+        let (mut r, cam) = sprite_view();
+        let s = Sprite::new(solid(4, 4, Color::RED))
+            .with_position(Vec2::new(16.0, 16.0))
+            .with_scale(Vec2::new(1.0e6, 1.0e6));
+        r.draw_sprite(&cam, &s);
+        assert_eq!(count(&r, Color::RED), 32 * 32);
+    }
+
+    #[test]
+    fn test_fractional_scale_leaves_no_holes() {
+        let (mut r, cam) = sprite_view();
+        let s = Sprite::new(solid(4, 4, Color::RED))
+            .with_position(Vec2::new(5.0, 5.0))
+            .with_pivot(Vec2::ZERO)
+            .with_scale(Vec2::new(1.5, 1.5));
+        r.draw_sprite(&cam, &s);
+        assert_eq!(count(&r, Color::RED), 6 * 6);
+    }
+
+    #[test]
+    fn test_batch_draws_in_z_order_with_stable_ties() {
+        let (mut r, cam) = sprite_view();
+        let at = |c: Color, z: f32| {
+            let mut s = Sprite::new(solid(8, 8, c)).with_position(Vec2::new(16.0, 16.0));
+            s.z_index = z;
+            s
+        };
+        let mut batch = SpriteBatch::new();
+        batch.add(at(Color::RED, 1.0)); // added first, but higher z: drawn last
+        batch.add(at(Color::GREEN, 0.0));
+        let mut hidden = at(Color::BLUE, 5.0);
+        hidden.visible = false;
+        batch.add(hidden);
+        r.draw_sprite_batch(&cam, &batch);
+        assert_eq!(px(&r, 16, 16), Color::RED);
+
+        // equal z: the later sprite is on top
+        let (mut r2, cam2) = sprite_view();
+        let mut ties = SpriteBatch::new();
+        ties.add(at(Color::RED, 0.0));
+        ties.add(at(Color::GREEN, 0.0));
+        r2.draw_sprite_batch(&cam2, &ties);
+        assert_eq!(px(&r2, 16, 16), Color::GREEN);
+
+        // NaN z must not panic
+        ties.add(at(Color::BLUE, f32::NAN));
+        r2.draw_sprite_batch(&cam2, &ties);
+    }
+
+    #[test]
+    fn test_animated_sprite_end_to_end() {
+        use crate::animation::{AnimationPlayMode, Animator};
+        use crate::spritesheet::SpriteSheet;
+
+        // two 2x2 frames: red then green
+        let mut sheet_tex = Texture::new(4, 2);
+        for y in 0..2 {
+            for x in 0..2 {
+                sheet_tex.set_pixel(x, y, Color::RED);
+                sheet_tex.set_pixel(x + 2, y, Color::GREEN);
+            }
+        }
+        let sheet = SpriteSheet::new(sheet_tex, 2, 2);
+        let mut animator = Animator::new();
+        animator.add("blink", sheet.animation([0, 1], 2.0, AnimationPlayMode::Loop));
+        animator.play("blink");
+
+        let mut sprite = sheet.sprite(0).unwrap();
+        sprite.position = Vec2::new(16.0, 16.0);
+
+        let (mut r, cam) = sprite_view();
+        animator.apply(&mut sprite);
+        r.draw_sprite(&cam, &sprite);
+        assert_eq!(px(&r, 16, 16), Color::RED);
+
+        animator.update(0.5); // one frame at 2 fps
+        animator.apply(&mut sprite);
+        r.draw_sprite(&cam, &sprite);
+        assert_eq!(px(&r, 16, 16), Color::GREEN);
     }
 }

@@ -9,6 +9,7 @@ The engine is built with a modular crate structure:
 - **engine-core**: Core math library (Vec2, Mat3, Rect, Color), time management, error types
 - **engine-ecs**: Entity Component System with entity pool, component storage, system scheduling, and world container
 - **engine-graphics**: Software rasterizer, sprite system, camera system, texture loading (PNG support), and animation system
+- **engine-tilemap**: Tile maps: tilesets (atlas PNGs), layered maps, CSV/ASCII loading, camera-aware rendering, and exact swept AABB-vs-tile collision
 - **engine-physics**: Rigid body dynamics, AABB colliders, collision detection/resolution, and spatial hash broadphase
 - **engine-input**: Keyboard, mouse, and input mapping system
 - **engine-audio**: Sound loading and playback using rodio (temporarily disabled due to build issues)
@@ -49,6 +50,40 @@ The software rasterizer draws to an in-memory framebuffer, which the engine copi
 - Action mapping (keys/buttons to game actions)
 - Axis mapping (WASD to movement vectors)
 
+### Sprites and animation
+```rust
+let sheet = SpriteSheet::from_png("hero.png", 16, 16)?;       // frames numbered left-to-right, top-to-bottom
+let mut animator = Animator::new();
+animator.add("idle", sheet.animation([0, 1], 2.0, AnimationPlayMode::Loop))   // frames, fps, mode
+        .add("run",  sheet.animation([2, 3, 4, 5], 12.0, AnimationPlayMode::Loop));
+
+let mut sprite = sheet.sprite(0).unwrap()
+    .with_pivot(Vec2::new(0.5, 1.0))      // bottom-centre: `position` is the feet
+    .with_scale(Vec2::new(2.0, 2.0));
+
+// every frame:
+animator.play("run");                     // safe to call every frame; only restarts when switching
+animator.update(dt);
+animator.apply(&mut sprite);
+sprite.flip_x = facing_left;
+sprite.position = feet_position;
+renderer.draw_sprite(camera, &sprite);    // or renderer.draw_sprite_batch(camera, &batch) for z-ordering
+```
+Sprites share their texture (`Arc`), support rotation, flips, a tint/opacity `color`, and draw crisp nearest-neighbour pixels. Offscreen and huge sprites cost almost nothing.
+
+### Tilemaps
+```rust
+let tileset = Tileset::from_png("tiles.png", 16, 16)?.with_solid(&[1, 2, 3]);
+let ground = TileLayer::from_csv("ground", csv_text)?;   // or from_ascii(...)
+let mut map = TileMap::new(tileset, Vec2::new(32.0, 32.0), ground.width(), ground.height());
+map.add_layer(ground)?;
+
+map.render(renderer, camera);                              // all layers, only visible pixels touched
+let moved = map.move_rect(player_rect, velocity * dt);    // slides along walls and floors
+if moved.hit_down { /* standing on the ground */ }
+```
+Tile id `0` is empty and ids `1..` index the atlas left-to-right, top-to-bottom (Tiled's numbering). Solidity is a per-tile property of the tileset.
+
 ### UI
 - UI elements: Panels, Buttons, Labels (with rendered text, `text_scale`, centered button text)
 - Hover and click state detection
@@ -86,19 +121,23 @@ The engine is functionally complete with:
 - ✅ Animation system
 - ✅ Main game loop with winit (variable `update` + fixed-timestep `fixed_update`)
 - ✅ Window display via softbuffer
+- ✅ Tilemaps (layers, tileset atlases, tile collision, camera culling)
+- ✅ Sprites (sprite sheets, animation, pivots, flips, rotation, tint)
 
 Not done yet: world-space (camera-transformed) text, and clipping text to its widget.
 
 ## Example Game
 
-A simple platformer example is included in `examples/platformer`. It demonstrates:
-- Player movement with WASD
-- Jumping with spacebar or UI button
-- Gravity and floor collision
-- Camera following the player
-- UI system with score display and jump button
+A platformer example is included in `examples/platformer`. It demonstrates:
+- A 60x20 tile level (grass, dirt, brick, flowers on a decoration layer) with pits, platforms, stairs and a low overhang
+- Player movement with A/D and jumping with Space or the UI button (only while standing on something)
+- Tile collision with `TileMap::move_rect` (walls, floors, ceilings, no tunnelling)
+- A smooth camera that follows the player and stays inside the level
+- UI with score text and a jump button
 
-The example opens a window showing the player, floor and UI; the FPS counter is in the window title.
+The tile art is generated in code so the example needs no asset files; swap in your own with `Tileset::from_png("tiles.png", 16, 16)`.
+
+The example opens a window; the FPS counter is in the window title. Debug builds use `opt-level = 1` (see the workspace `Cargo.toml`), since a software renderer is too slow with no optimization.
 
 ## Design Philosophy
 
@@ -109,16 +148,16 @@ The example opens a window showing the player, floor and UI; the FPS counter is 
 
 ## Future Enhancements
 
-- Text rendering (bitmap font)
+- World-space text (name tags, damage numbers) and text clipping
 - Re-enable audio system (currently disabled due to Windows build issues)
 - Hardware-accelerated rendering (wgpu migration)
 - More physics features (rotation, polygons, continuous collision detection)
 - Scene management
 - Particle system
-- Tilemap renderer
+- Tiled (.tmx/.json) map import, animated tiles, tile flipping
 - Asset hot-reloading
 - More UI elements (sliders, text inputs, scroll views)
-- Advanced animation features (blending, easing functions)
+- Animation events (e.g. footstep callbacks), blending and easing; Aseprite/atlas JSON import
 
 ## License
 
