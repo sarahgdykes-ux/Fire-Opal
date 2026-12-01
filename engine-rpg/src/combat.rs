@@ -7,6 +7,8 @@ pub const MISS_CHANCE: f32 = 0.05;
 pub const CRIT_CHANCE: f32 = 0.08;
 /// Most enemies in one battle.
 pub const MAX_ENEMIES: usize = 4;
+/// How often an enemy goes for the hero's ally (when it is still standing).
+pub const ALLY_TARGETED: f32 = 0.35;
 
 /// What a fighter is made of.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -95,6 +97,8 @@ pub struct Event {
     pub kind: EventKind,
     pub hero_hp: u32,
     pub enemy_hp: Vec<u32>,
+    /// The ally's health, if the hero has one.
+    pub ally_hp: Option<u32>,
 }
 
 impl Event {
@@ -169,6 +173,7 @@ pub fn roll_damage(rng: &mut Rng, attack: u32, defense: u32, defending: bool) ->
 #[derive(Debug, Clone)]
 pub struct Battle {
     hero: Fighter,
+    ally: Option<Fighter>,
     enemies: Vec<Fighter>,
     xp: Vec<u32>,
     tamed: Vec<usize>,
@@ -179,6 +184,7 @@ pub struct Battle {
 #[derive(Clone, Copy)]
 enum Actor {
     Hero,
+    Ally,
     Enemy(usize),
 }
 
@@ -199,6 +205,7 @@ impl Battle {
         let xp = enemies.iter().map(|e| e.2).collect();
         Ok(Battle {
             hero: Fighter { name: hero_name.to_string(), stats: hero, defending: false },
+            ally: None,
             enemies: enemies
                 .into_iter()
                 .map(|(name, stats, _)| Fighter { name, stats, defending: false })
@@ -208,6 +215,21 @@ impl Battle {
             rng,
             outcome: None,
         })
+    }
+
+    /// Gives the hero a companion who fights on their own: it attacks a
+    /// random enemy each round and enemies sometimes go for it instead of the
+    /// hero. If it falls it sits out the rest of the fight; that is all.
+    pub fn with_ally(mut self, name: &str, stats: Stats) -> Result<Battle, CombatError> {
+        if !stats.is_alive() {
+            return Err(CombatError("the ally must start the battle alive".into()));
+        }
+        self.ally = Some(Fighter { name: name.to_string(), stats, defending: false });
+        Ok(self)
+    }
+
+    pub fn ally(&self) -> Option<&Fighter> {
+        self.ally.as_ref()
     }
 
     pub fn hero(&self) -> &Fighter {
@@ -239,6 +261,7 @@ impl Battle {
             kind,
             hero_hp: self.hero.stats.hp,
             enemy_hp: self.enemies.iter().map(|e| e.stats.hp).collect(),
+            ally_hp: self.ally.as_ref().map(|a| a.stats.hp),
         }
     }
 
@@ -259,11 +282,13 @@ impl Battle {
         }
 
         let mut order: Vec<Actor> = std::iter::once(Actor::Hero)
+            .chain(self.ally.as_ref().filter(|a| a.stats.is_alive()).map(|_| Actor::Ally))
             .chain(self.living_enemies().into_iter().map(Actor::Enemy))
             .collect();
         order.sort_by_key(|a| match a {
             Actor::Hero => (std::cmp::Reverse(self.hero.stats.speed), 0, 0),
-            Actor::Enemy(i) => (std::cmp::Reverse(self.enemies[*i].stats.speed), 1, *i),
+            Actor::Ally => (std::cmp::Reverse(self.ally.as_ref().map_or(0, |a| a.stats.speed)), 1, 0),
+            Actor::Enemy(i) => (std::cmp::Reverse(self.enemies[*i].stats.speed), 2, *i),
         });
 
         let mut events = Vec::new();
@@ -273,6 +298,11 @@ impl Battle {
             }
             match actor {
                 Actor::Hero => self.hero_acts(&action, &mut events),
+                Actor::Ally => {
+                    if self.ally.as_ref().is_some_and(|a| a.stats.is_alive()) {
+                        self.ally_attacks(&mut events);
+                    }
+                }
                 Actor::Enemy(i) => {
                     if self.enemies[i].stats.is_alive() {
                         self.enemy_attacks(i, &mut events);
@@ -343,7 +373,42 @@ impl Battle {
         }
     }
 
+    fn ally_attacks(&mut self, events: &mut Vec<Event>) {
+        let living = self.living_enemies();
+        if living.is_empty() {
+            return;
+        }
+        let target = living[self.rng.range(0, living.len() as u32 - 1) as usize];
+        let (attacker, victim) = (self.ally.as_ref().expect("checked").name.clone(), self.enemies[target].name.clone());
+        let attack = self.ally.as_ref().expect("checked").stats.attack;
+        match roll_damage(&mut self.rng, attack, self.enemies[target].stats.defense, self.enemies[target].defending) {
+            None => events.push(self.event(EventKind::Miss { attacker, target: victim })),
+            Some((damage, crit)) => {
+                let damage = self.enemies[target].stats.take_damage(damage);
+                events.push(self.event(EventKind::Attack { attacker, target: victim.clone(), damage, crit }));
+                if !self.enemies[target].stats.is_alive() {
+                    events.push(self.event(EventKind::Fell { name: victim }));
+                }
+            }
+        }
+    }
+
     fn enemy_attacks(&mut self, i: usize, events: &mut Vec<Event>) {
+        if self.ally.as_ref().is_some_and(|a| a.stats.is_alive()) && self.rng.chance(ALLY_TARGETED) {
+            let (attacker, target) = (self.enemies[i].name.clone(), self.ally.as_ref().expect("checked").name.clone());
+            let defense = self.ally.as_ref().expect("checked").stats.defense;
+            match roll_damage(&mut self.rng, self.enemies[i].stats.attack, defense, false) {
+                None => events.push(self.event(EventKind::Miss { attacker, target })),
+                Some((damage, crit)) => {
+                    let damage = self.ally.as_mut().expect("checked").stats.take_damage(damage);
+                    events.push(self.event(EventKind::Attack { attacker, target: target.clone(), damage, crit }));
+                    if !self.ally.as_ref().expect("checked").stats.is_alive() {
+                        events.push(self.event(EventKind::Fell { name: target }));
+                    }
+                }
+            }
+            return;
+        }
         let (attacker, target) = (self.enemies[i].name.clone(), self.hero.name.clone());
         match roll_damage(&mut self.rng, self.enemies[i].stats.attack, self.hero.stats.defense, self.hero.defending) {
             None => events.push(self.event(EventKind::Miss { attacker, target })),
@@ -712,7 +777,7 @@ mod tests {
 
     #[test]
     fn event_text_reads_well() {
-        let ev = |kind| Event { kind, hero_hp: 0, enemy_hp: vec![] }.text();
+        let ev = |kind| Event { kind, hero_hp: 0, enemy_hp: vec![], ally_hp: None }.text();
         let (a, t) = ("Slime".to_string(), "Hero".to_string());
         assert_eq!(ev(EventKind::Attack { attacker: a.clone(), target: t.clone(), damage: 4, crit: false }), "Slime hits Hero for 4!");
         assert_eq!(ev(EventKind::Attack { attacker: a.clone(), target: t.clone(), damage: 9, crit: true }), "Critical hit! Slime hits Hero for 9!");
@@ -781,5 +846,112 @@ mod tests {
             wins += b.tamed().len();
         }
         assert!((500..700).contains(&wins), "{wins} of 2000 at 30%");
+    }
+
+    // ---- allies ----
+
+    fn ally_battle(enemies: Vec<(String, Stats, u32)>, ally: Stats, seed: u64) -> Battle {
+        battle(hero(60, 4, 0, 5), enemies, seed).with_ally("Pal", ally).unwrap()
+    }
+
+    #[test]
+    fn an_ally_must_start_alive_and_is_reported_in_events() {
+        let b = battle(hero(10, 1, 0, 1), vec![enemy("Slime", 10, 1, 0, 1, 1)], 1);
+        assert!(b.clone().with_ally("Pal", Stats { max_hp: 5, hp: 0, attack: 1, defense: 0, speed: 1 }).is_err());
+        let mut b = b.with_ally("Pal", Stats::new(5, 1, 0, 1)).unwrap();
+        assert_eq!(b.ally().unwrap().name, "Pal");
+        let events = b.submit(Action::Defend).unwrap();
+        assert!(events.iter().all(|e| e.ally_hp.is_some()));
+        let plain = battle(hero(10, 1, 0, 1), vec![enemy("Slime", 10, 1, 0, 1, 1)], 1).submit(Action::Defend).unwrap();
+        assert!(plain.iter().all(|e| e.ally_hp.is_none()));
+    }
+
+    #[test]
+    fn the_ally_fights_every_round_and_can_win_the_battle() {
+        // The hero only defends; the ally alone must finish the slime.
+        let mut won = false;
+        for seed in 0..20 {
+            let mut b = ally_battle(vec![enemy("Slime", 6, 0, 0, 1, 7)], Stats::new(30, 9, 0, 2), seed);
+            for _ in 0..10 {
+                let events = b.submit(Action::Defend).unwrap();
+                assert!(events.iter().any(|e| matches!(&e.kind, EventKind::Attack { attacker, .. } | EventKind::Miss { attacker, .. } if attacker == "Pal")) || b.outcome().is_some());
+                if b.outcome().is_some() {
+                    break;
+                }
+            }
+            if b.outcome() == Some(Outcome::Victory { xp: 7 }) {
+                won = true;
+                break;
+            }
+        }
+        assert!(won);
+    }
+
+    #[test]
+    fn enemies_sometimes_target_the_ally_and_a_fallen_ally_sits_out() {
+        let mut hit_ally = 0;
+        let mut hit_hero = 0;
+        for seed in 0..100 {
+            let mut b = ally_battle(vec![enemy("Brute", 500, 3, 0, 1, 1)], Stats::new(200, 1, 0, 1), seed);
+            for e in b.submit(Action::Defend).unwrap() {
+                if let EventKind::Attack { attacker, target, .. } | EventKind::Miss { attacker, target } = &e.kind {
+                    if attacker == "Brute" {
+                        if target == "Pal" { hit_ally += 1 } else { hit_hero += 1 }
+                    }
+                }
+            }
+        }
+        assert!(hit_ally > 15 && hit_hero > 40, "ally {hit_ally} hero {hit_hero}");
+
+        // A weak ally falls, announces it once, and then the fight goes on without it.
+        let mut b = ally_battle(vec![enemy("Brute", 500, 40, 0, 1, 1)], Stats::new(1, 1, 0, 1), 3);
+        let mut fell = 0;
+        for _ in 0..30 {
+            if b.outcome().is_some() {
+                break;
+            }
+            for e in b.submit(Action::Defend).unwrap() {
+                if matches!(&e.kind, EventKind::Fell { name } if name == "Pal") {
+                    fell += 1;
+                }
+            }
+        }
+        assert_eq!(fell, 1);
+        assert_eq!(b.ally().unwrap().stats.hp, 0);
+        let later = b.submit(Action::Defend);
+        if let Ok(events) = later {
+            assert!(!events.iter().any(|e| matches!(&e.kind, EventKind::Attack { attacker, .. } if attacker == "Pal")));
+        }
+    }
+
+    #[test]
+    fn the_ally_falling_does_not_end_the_battle_but_the_hero_does() {
+        let mut b = ally_battle(vec![enemy("Brute", 500, 30, 0, 1, 1)], Stats::new(1, 1, 0, 1), 8);
+        let mut outcome = None;
+        for _ in 0..40 {
+            b.submit(Action::Defend).unwrap();
+            outcome = b.outcome();
+            if outcome.is_some() {
+                break;
+            }
+        }
+        assert_eq!(outcome, Some(Outcome::Defeat), "only the hero falling is a defeat");
+    }
+
+    #[test]
+    fn battles_without_allies_play_exactly_as_before() {
+        let run = |seed| {
+            let mut b = battle(hero(40, 6, 1, 4), vec![enemy("Slime", 12, 4, 0, 3, 5)], seed);
+            let mut log = Vec::new();
+            for _ in 0..6 {
+                if b.outcome().is_some() {
+                    break;
+                }
+                log.extend(b.submit(Action::Attack { target: 0 }).unwrap().into_iter().map(|e| e.text()));
+            }
+            log
+        };
+        assert_eq!(run(11), run(11));
+        assert!(run(11).iter().all(|l| !l.contains("Pal")));
     }
 }

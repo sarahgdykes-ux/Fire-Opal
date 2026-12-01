@@ -7,7 +7,7 @@
 //! and calendar, crops that grow while you sleep, and a bed. Edit the maps in
 //! the Tiled editor.
 
-use std::collections::HashSet;
+use std::collections::{HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -44,6 +44,9 @@ use shop_screen::ShopScreen;
 /// World units per Tiled pixel: the 16px art is drawn at 2x.
 /// Gold in the purse at the start of a new game.
 const START_GOLD: u32 = 100;
+/// How many fixed steps behind the hero a companion trails, and how close it may stand.
+const FOLLOW_STEPS: usize = 18;
+const FOLLOW_GAP: f32 = 26.0;
 const SCALE: f32 = 2.0;
 const WALK_SPEED: f32 = 140.0;
 const PLAYER_BOX: f32 = 20.0; // collision box is a square around the body centre
@@ -696,6 +699,8 @@ struct RpgGame {
     species: SpeciesDb,
     ranch_screen: Option<RanchScreen>,
     prompt_barn: bool,
+    trail: VecDeque<Vec2>, // where the hero has been, for the companion to follow
+    follower: Vec2,        // the companion's body centre in the world
     talk_shop: Option<String>, // the shop to open once the current conversation ends
 }
 
@@ -751,6 +756,8 @@ impl RpgGame {
             species: creatures::species_db(&items::item_db()),
             ranch_screen: None,
             prompt_barn: false,
+            trail: VecDeque::new(),
+            follower: pos,
             talk_shop: None,
         }
     }
@@ -782,6 +789,7 @@ impl RpgGame {
         self.pos = Vec2::new(feet.x, feet.y - FEET_OFFSET);
         self.prev_pos = self.pos; // no sliding in from the old map
         self.area = area;
+        self.reset_follower();
         self.camera_ready = false; // snap the camera to the new place
         self.prompt_npc = None;
         self.prompt_bed = false;
@@ -794,7 +802,7 @@ impl RpgGame {
         find_interaction(Self::player_rect_at(self.pos), self.mover.facing(), TALK_REACH, &rects)
     }
 
-    /// The bed the player is facing and close enough to use.
+    /// The barn the player is facing and close enough to use.
     fn barn_in_front(&self) -> Option<usize> {
         find_interaction(Self::player_rect_at(self.pos), self.mover.facing(), TALK_REACH, &self.area.barns)
     }
@@ -808,6 +816,24 @@ impl RpgGame {
         true
     }
 
+    /// Puts the companion right beside the hero (after a warp, a load or a change of companion).
+    fn reset_follower(&mut self) {
+        self.trail.clear();
+        self.follower = self.pos + Vec2::new(0.0, FOLLOW_GAP);
+    }
+
+    /// Moves the companion along the hero's trail, staying a little way back.
+    fn follow(&mut self) {
+        self.trail.push_back(self.pos);
+        if self.trail.len() > FOLLOW_STEPS {
+            if let Some(target) = self.trail.pop_front() {
+                if (target - self.pos).length() > FOLLOW_GAP {
+                    self.follower = target;
+                }
+            }
+        }
+    }
+
     /// One frame of the ranch screen. Closes it when the player leaves.
     fn update_ranch(&mut self, keys: ranch_screen::Keys) {
         let Some(screen) = self.ranch_screen.as_mut() else {
@@ -815,9 +841,11 @@ impl RpgGame {
         };
         if screen.update(keys, &self.species, &self.assets.db, &mut self.ranch, &mut self.inventory) {
             self.ranch_screen = None;
+            self.reset_follower();
         }
     }
 
+    /// The bed the player is facing and close enough to use.
     fn bed_in_front(&self) -> Option<usize> {
         find_interaction(Self::player_rect_at(self.pos), self.mover.facing(), TALK_REACH, &self.area.beds)
     }
@@ -1297,6 +1325,7 @@ impl RpgGame {
         self.skills = skills;
         self.gold = gold;
         self.ranch = ranch;
+        self.reset_follower();
         self.ranch_screen = None;
         self.prompt_barn = false;
         self.shop = None;
@@ -1343,6 +1372,9 @@ impl RpgGame {
         let new_pos = rect.center();
         self.mover.report_motion(new_pos - self.pos);
         self.pos = new_pos;
+        if self.ranch.companion().is_some() {
+            self.follow();
+        }
         self.collect_pickups();
 
         if self.flee_cooldown > 0.0 {
@@ -1369,6 +1401,14 @@ impl RpgGame {
         match BattleScreen::new(&self.hero, kinds, seed) {
             Ok(mut screen) => {
                 screen.set_ranch_room(self.ranch.capacity() - self.ranch.len());
+                if let Some((def, stats)) = self.ranch.companion_fighter(&self.species) {
+                    if let Some(kind) = enemies::kind(&def.id) {
+                        screen = match screen.with_ally(kind, stats) {
+                            Ok(with) => with,
+                            Err(e) => return eprintln!("the companion could not join: {e}"),
+                        };
+                    }
+                }
                 self.battle = Some(screen);
                 self.battle_foe = Some(self.area.foes[foe].key.clone());
                 self.prompt_npc = None;
@@ -1390,6 +1430,9 @@ impl RpgGame {
         };
         if let Some(screen) = self.battle.take() {
             self.hero = screen.hero().clone();
+            if finish == Finish::Victory && screen.ally_standing() {
+                self.ranch.companion_won();
+            }
             // Anything tamed joins the ranch, however the fight ended.
             for kind in screen.tamed_kinds() {
                 if let Err(e) = self.ranch.add(&self.species, kind.id) {
@@ -1415,6 +1458,18 @@ impl RpgGame {
                 self.show_toast("You wake up back in the village".to_string());
             }
         }
+    }
+
+    /// The companion's picture, standing where it follows (if there is one).
+    fn companion_sprite(&self) -> Option<Sprite> {
+        let (def, _) = self.ranch.companion_fighter(&self.species)?;
+        let texture = self.assets.enemy_texture(&def.id)?;
+        Some(
+            Sprite::new(texture)
+                .with_pivot(Vec2::new(0.5, 1.0))
+                .with_scale(Vec2::new(1.5, 1.5))
+                .with_position(Vec2::new(self.follower.x, self.follower.y + FEET_OFFSET)),
+        )
     }
 
     fn render_pos(&self, alpha: f32) -> Vec2 {
@@ -1492,7 +1547,7 @@ impl Game for RpgGame {
                 right: pressed([KeyCode::D, KeyCode::Right]),
             });
         } else if self.ranch_screen.is_some() {
-            self.update_ranch(ranch_screen::Keys { confirm, collect: use_key, release: keyboard.is_just_pressed(KeyCode::R), back, up, down });
+            self.update_ranch(ranch_screen::Keys { confirm, collect: use_key, release: keyboard.is_just_pressed(KeyCode::R), companion: keyboard.is_just_pressed(KeyCode::C), back, up, down });
         } else if self.pause.is_some() {
             self.update_pause(confirm, back, up, down);
         } else if menu_key {
@@ -1568,6 +1623,10 @@ impl Game for RpgGame {
             drawables.extend(self.area.npcs.iter().map(|n| &n.sprite));
             drawables.extend(self.area.foes.iter().map(|f| &f.sprite));
             drawables.push(&self.sprite);
+            let companion = self.companion_sprite();
+            if let Some(sprite) = &companion {
+                drawables.push(sprite);
+            }
             y_sort(&mut drawables, |s| s.position.y);
             for sprite in drawables {
                 renderer.draw_sprite(camera, sprite);
@@ -3120,5 +3179,102 @@ mod tests {
         let db = items::item_db();
         let store = shops::general_store(&db);
         assert!(store.stock(engine_rpg::Season::Spring).iter().any(|l| l.item == battle::TREAT));
+    }
+
+    // ---- companions ----
+
+    fn with_companion(species: &str) -> RpgGame {
+        let mut game = RpgGame::new();
+        game.ranch.add(&game.species, species).unwrap();
+        game.ranch.set_companion(&game.species, Some(0)).unwrap();
+        game.reset_follower();
+        game
+    }
+
+    #[test]
+    fn the_companion_trails_the_hero_and_stays_a_little_way_back() {
+        let mut game = with_companion("slime");
+        assert!(game.companion_sprite().is_some());
+        let start = game.pos;
+        game.input = Vec2::new(0.0, 1.0);
+        for _ in 0..120 {
+            game.step(1.0 / 60.0);
+        }
+        assert!(game.pos.y > start.y + 20.0, "the hero moved");
+        let gap = (game.pos - game.follower).length();
+        assert!(gap >= FOLLOW_GAP * 0.9 && gap < FOLLOW_GAP * 4.0, "gap {gap}");
+        // Standing still lets it catch up but never stand on top of the hero.
+        game.input = Vec2::ZERO;
+        for _ in 0..200 {
+            game.step(1.0 / 60.0);
+        }
+        assert!((game.pos - game.follower).length() >= FOLLOW_GAP * 0.9);
+    }
+
+    #[test]
+    fn nobody_follows_without_a_companion() {
+        let mut game = RpgGame::new();
+        assert!(game.companion_sprite().is_none());
+        game.input = Vec2::new(1.0, 0.0);
+        for _ in 0..30 {
+            game.step(1.0 / 60.0);
+        }
+        assert!(game.trail.is_empty());
+    }
+
+    #[test]
+    fn warping_puts_the_companion_beside_the_hero() {
+        let mut game = with_companion("bat");
+        game.follower = Vec2::new(-999.0, -999.0);
+        game.enter("cabin", "door").unwrap();
+        assert!((game.follower - game.pos).length() < FOLLOW_GAP * 2.0);
+    }
+
+    #[test]
+    fn the_companion_fights_and_grows_fonder_after_a_win() {
+        let mut won = false;
+        for seed in 0..40 {
+            let mut game = with_companion("slime");
+            game.rng = Rng::new(seed);
+            let foe = game.area.foes.iter().position(|f| f.kinds.len() == 1 && f.kinds[0].id == "slime").unwrap();
+            game.start_battle(foe);
+            assert!(game.battle.as_ref().unwrap().ally_standing(), "the companion joins");
+            for _ in 0..400 {
+                let Some(screen) = game.battle.as_ref() else { break };
+                if screen.phase() == battle::Phase::Menu {
+                    press_battle(&mut game, CONFIRM_KEY); // Attack
+                } else {
+                    press_battle(&mut game, CONFIRM_KEY);
+                }
+            }
+            if game.battle.is_none() && game.defeated.contains("village/slime1") {
+                assert_eq!(game.ranch.creatures()[0].bond(), engine_rpg::COMPANION_BOND);
+                won = true;
+                break;
+            }
+        }
+        assert!(won, "some seed should win");
+    }
+
+    #[test]
+    fn the_companion_survives_a_save_and_load() {
+        let mut game = with_companion("slime");
+        game.ranch.add(&game.species, "bat").unwrap();
+        let data = game.to_save().unwrap();
+        let mut other = RpgGame::new();
+        other.apply_save(&data).unwrap();
+        assert_eq!(other.ranch.companion(), Some(0));
+        assert!(other.companion_sprite().is_some());
+    }
+
+    #[test]
+    fn closing_the_ranch_after_choosing_brings_the_companion_out() {
+        let mut game = RpgGame::new();
+        game.ranch.add(&game.species, "slime").unwrap();
+        game.ranch_screen = Some(RanchScreen::new(&game.ranch));
+        game.update_ranch(ranch_screen::Keys { companion: true, ..Default::default() });
+        game.update_ranch(ranch_screen::Keys { back: true, ..Default::default() });
+        assert!(game.companion_sprite().is_some());
+        assert!((game.follower - game.pos).length() < FOLLOW_GAP * 2.0);
     }
 }

@@ -10,8 +10,8 @@ pub fn species_db(items: &ItemDb) -> SpeciesDb {
     SpeciesDb::new(
         items,
         vec![
-            SpeciesDef::new("slime", "Slime", 0.7, "apple", "slime_jelly"),
-            SpeciesDef::new("bat", "Bat", 0.45, "turnip", "bat_down"),
+            SpeciesDef::new("slime", "Slime", 0.7, "apple", "slime_jelly").with_fighter(14, 4, 0, 3),
+            SpeciesDef::new("bat", "Bat", 0.45, "turnip", "bat_down").with_fighter(9, 5, 0, 7),
         ],
     )
     .expect("the species definitions are valid")
