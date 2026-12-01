@@ -14,7 +14,7 @@ The engine is built with a modular crate structure:
 - **engine-input**: Keyboard, mouse, and input mapping system
 - **engine-audio**: Sound loading and playback using rodio (temporarily disabled due to build issues)
 - **engine-tiled**: Reads maps saved from the [Tiled](https://www.mapeditor.org/) editor as JSON (no dependencies): tile layers, object layers, custom properties, `solid` tiles
-- **engine-rpg**: Top-down RPG building blocks: four-way `Direction`, `TopDownMover` (input to velocity, facing, idle/walk clip names), `y_sort`, `MapObjects` (spawn points, warps and props from a Tiled map), `wrap_text`, branching `Script`/`Conversation` dialogue with a typewriter effect, `find_interaction` (talk to what's in front of you), `ItemDb`/`Inventory` (stacking items with a fixed number of slots), `ListMenu` (cursor and scrolling for menus), `SaveData` (readable `key=value` save files), a `Calendar` (clock, days, seasons), farming (`CropDb`, `Farm`), skills that level with use (`SkillDb`, `Skills`), shops and gold (`Shop`, `Listing`, `Wallet`), and turn-based combat: `Battle` (rounds, speed order, crits, defend, run), `Hero` (levels and XP) and a seedable `Rng`
+- **engine-rpg**: Top-down RPG building blocks: four-way `Direction`, `TopDownMover` (input to velocity, facing, idle/walk clip names), `y_sort`, `MapObjects` (spawn points, warps and props from a Tiled map), `wrap_text`, branching `Script`/`Conversation` dialogue with a typewriter effect, `find_interaction` (talk to what's in front of you), `ItemDb`/`Inventory` (stacking items with a fixed number of slots), `ListMenu` (cursor and scrolling for menus), `SaveData` (readable `key=value` save files), a `Calendar` (clock, days, seasons), farming (`CropDb`, `Farm`), skills that level with use (`SkillDb`, `Skills`), shops and gold (`Shop`, `Listing`, `Wallet`), taming and a ranch (`SpeciesDb`, `Ranch`, `capture_chance`), and turn-based combat: `Battle` (rounds, speed order, crits, defend, run), `Hero` (levels and XP) and a seedable `Rng`
 - **engine-ui**: UI elements (buttons, labels, panels) with layout and interaction
 - **engine**: Main engine loop with winit window integration
 
@@ -203,6 +203,26 @@ wallet.save_into(&mut save)?;                                             // key
 Buying and selling are all-or-nothing: not enough gold, a full bag, a full purse or too few items refuse the whole trade and change nothing, with a message saying why. A purse holds up to 9,999,999 gold.
 
 In `examples/rpg` a Merchant stands near the start (an NPC with a `shop` property naming a shop in `examples/rpg/src/shops.rs`); talk to him and the shop opens after his greeting. Buy and Sell tabs: **E** trades one, **F** buys as many as you can afford and carry or sells the whole stack, **A/D** switch tabs, **Esc** leaves. Time and walking pause while shopping. Prices live in `shops.rs`, sale values in `items.rs`. New games start with 100 gold; older saves without a purse load with 100 too.
+
+### Taming and the ranch
+
+```rust
+let species = SpeciesDb::new(&items, vec![
+    SpeciesDef::new("slime", "Slime", 0.7, "apple", "slime_jelly"),   // id, name, tameness, favourite food, daily goods
+])?;                                                                   // food and goods are checked against the ItemDb
+let chance = capture_chance(0.7, enemy_hp, enemy_max_hp);             // weaker creatures are easier
+battle.submit(Action::Tame { target: 0, chance })?;                   // rolls the odds; tamed enemies leave the fight
+let mut ranch = Ranch::new(4);
+ranch.add(&species, "slime")?;
+ranch.feed(&species, &items, &mut inventory, 0)?;                     // favourite food, once a day, raises affection
+let report = ranch.begin_day(&species);                               // fed creatures make goods, hungry ones lose affection
+ranch.collect(&species, &items, &mut inventory);                      // goods go to the bag as far as they fit
+ranch.save_into(&mut save)?;                                          // keys: ranch.count, ranch.<i>.*
+```
+
+A tamed enemy leaves the battle unhurt and gives no XP; a failed try wastes the turn. Affection runs 0 to 100 and decides how many goods a creature makes each day (1, then 2 from 40, then 3 from 80). Nothing runs away or dies when neglected: hungry creatures only lose a little affection and make nothing.
+
+In `examples/rpg` the battle menu has **Tame**: it uses up a Treat (15g at the General Store), shows your odds for each target, and is refused if you have no Treats or the ranch is full (4 creatures). Tamed slimes and bats go to the ranch, which you visit by facing the red barn in the village and pressing **E**: **E** feeds the selected creature, **F** collects goods, **R** (twice) lets one go. Species are in `examples/rpg/src/creatures.rs` and how tame each enemy is is set in `enemies.rs`. Saves without a ranch load with an empty one.
 
 ### UI
 - UI elements: Panels, Buttons, Labels (with rendered text, `text_scale`, centered button text)

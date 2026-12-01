@@ -15,6 +15,9 @@ pub fn item_db() -> ItemDb {
         ItemDef::new("turnip", "Turnip", "Crunchy and a little bitter.").with_icon(6).with_heal(6).with_value(45),
         ItemDef::new("tomato", "Tomato", "Sun-warm and juicy.").with_icon(7).with_heal(8).with_value(35),
         ItemDef::new("pumpkin", "Pumpkin", "Heavy, sweet and filling.").with_icon(8).with_heal(14).with_value(140),
+        ItemDef::new("treat", "Treat", "Wild creatures find these hard to resist. Used to tame.").with_icon(9).with_value(6),
+        ItemDef::new("slime_jelly", "Slime Jelly", "Wobbly, sweet and oddly useful.").with_icon(10).with_value(25),
+        ItemDef::new("bat_down", "Bat Down", "Impossibly soft.").with_icon(11).with_value(60),
     ])
     .expect("the item definitions are valid")
 }
@@ -33,7 +36,7 @@ fn put(tex: &mut Texture, icon: u32, x: i32, y: i32, w: i32, h: i32, color: Colo
 
 /// A sheet of 16x16 icons, in the order of the items' `icon` numbers.
 pub fn make_item_sheet() -> SpriteSheet {
-    let mut tex = Texture::new(ICON * 9, ICON);
+    let mut tex = Texture::new(ICON * 12, ICON);
 
     // 0: apple
     let red = Color::new(0.85, 0.15, 0.15, 1.0);
@@ -89,6 +92,26 @@ pub fn make_item_sheet() -> SpriteSheet {
     put(&mut tex, 8, 3, 5, 10, 10, Color::new(0.95, 0.5, 0.1, 1.0));
     put(&mut tex, 8, 7, 6, 1, 8, Color::new(0.75, 0.35, 0.05, 1.0));
     put(&mut tex, 8, 7, 2, 2, 4, Color::new(0.3, 0.5, 0.15, 1.0));
+
+    // 9: treat (a little biscuit)
+    let biscuit = Color::new(0.85, 0.6, 0.3, 1.0);
+    put(&mut tex, 9, 3, 6, 10, 6, biscuit);
+    put(&mut tex, 9, 4, 5, 8, 8, biscuit);
+    put(&mut tex, 9, 5, 7, 1, 1, Color::new(0.5, 0.3, 0.1, 1.0));
+    put(&mut tex, 9, 8, 9, 1, 1, Color::new(0.5, 0.3, 0.1, 1.0));
+    put(&mut tex, 9, 10, 7, 1, 1, Color::new(0.5, 0.3, 0.1, 1.0));
+    // 10: slime jelly (a green jar)
+    let jar = Color::new(0.75, 0.9, 0.8, 1.0);
+    put(&mut tex, 10, 5, 2, 6, 2, Color::new(0.5, 0.35, 0.2, 1.0));
+    put(&mut tex, 10, 4, 4, 8, 10, jar);
+    put(&mut tex, 10, 5, 6, 6, 7, Color::new(0.3, 0.8, 0.35, 1.0));
+    put(&mut tex, 10, 6, 7, 2, 2, Color::new(0.7, 1.0, 0.7, 1.0));
+    // 11: bat down (a soft tuft)
+    let fluff = Color::new(0.55, 0.45, 0.65, 1.0);
+    put(&mut tex, 11, 4, 7, 8, 5, fluff);
+    put(&mut tex, 11, 3, 8, 10, 3, fluff);
+    put(&mut tex, 11, 5, 5, 6, 8, fluff);
+    put(&mut tex, 11, 6, 6, 3, 2, Color::new(0.75, 0.65, 0.85, 1.0));
 
     SpriteSheet::new(tex, ICON, ICON)
 }

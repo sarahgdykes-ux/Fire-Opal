@@ -6,13 +6,15 @@ use std::collections::VecDeque;
 
 use engine_core::{Color, Rect, Vec2};
 use engine_graphics::{font::measure_text, Renderer};
-use engine_rpg::{wrap_text, Action, Battle, Event, Hero, Inventory, ItemDb, ListMenu, Outcome, Rng};
+use engine_rpg::{capture_chance, wrap_text, Action, Battle, Event, Hero, Inventory, ItemDb, ListMenu, Outcome, Rng};
 
 use crate::enemies::{self, EnemyKind};
 
 /// How long each line of a round stays up unless the player presses confirm.
 const EVENT_SECONDS: f32 = 0.9;
-const MENU_ENTRIES: [&str; 4] = ["Attack", "Defend", "Item", "Run"];
+const MENU_ENTRIES: [&str; 5] = ["Attack", "Defend", "Item", "Tame", "Run"];
+/// The item a tame attempt uses up.
+pub const TREAT: &str = "treat";
 const ITEM_ROWS: usize = 4;
 const TEXT: u32 = 2;
 const GOLD: Color = Color { r: 1.0, g: 0.85, b: 0.3, a: 1.0 };
@@ -28,7 +30,7 @@ pub struct Keys {
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Phase {
-    /// Attack / Defend / Item / Run.
+    /// Attack / Defend / Item / Tame / Run.
     Menu,
     /// Choosing which enemy to hit.
     Target,
@@ -48,6 +50,13 @@ pub enum Finish {
     Fled,
 }
 
+/// What choosing an enemy in the target list does.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum TargetMode {
+    Attack,
+    Tame,
+}
+
 struct HealItem {
     id: String,
     name: String,
@@ -63,6 +72,8 @@ pub struct BattleScreen {
     menu: ListMenu,
     targets: ListMenu,
     target_ids: Vec<usize>,
+    target_mode: TargetMode,
+    ranch_room: usize,
     items: ListMenu,
     usable: Vec<HealItem>,
     queue: VecDeque<Event>,
@@ -111,6 +122,8 @@ impl BattleScreen {
             menu: ListMenu::new(MENU_ENTRIES.len(), MENU_ENTRIES.len()),
             targets: ListMenu::new(0, 4),
             target_ids: Vec::new(),
+            target_mode: TargetMode::Attack,
+            ranch_room: 0,
             items: ListMenu::new(0, ITEM_ROWS),
             usable: Vec::new(),
             queue: VecDeque::new(),
@@ -120,6 +133,16 @@ impl BattleScreen {
             result_lines: Vec::new(),
             finish: None,
         })
+    }
+
+    /// How many more creatures the ranch can take; taming is refused beyond that.
+    pub fn set_ranch_room(&mut self, room: usize) {
+        self.ranch_room = room;
+    }
+
+    /// Kinds of the enemies tamed so far, in the order it happened.
+    pub fn tamed_kinds(&self) -> Vec<&'static EnemyKind> {
+        self.battle.tamed().iter().filter_map(|&i| self.kinds.get(i).copied()).collect()
     }
 
     #[cfg(test)]
@@ -151,7 +174,7 @@ impl BattleScreen {
     pub fn update(&mut self, dt: f32, keys: Keys, inventory: &mut Inventory, db: &ItemDb) -> Option<Finish> {
         match self.phase {
             Phase::Menu => self.update_menu(keys, inventory, db),
-            Phase::Target => self.update_target(keys),
+            Phase::Target => self.update_target(keys, inventory),
             Phase::Items => self.update_items(keys, inventory),
             Phase::Playing => {
                 self.timer -= dt;
@@ -168,7 +191,7 @@ impl BattleScreen {
         None
     }
 
-    fn update_menu(&mut self, keys: Keys, inventory: &Inventory, db: &ItemDb) {
+    fn update_menu(&mut self, keys: Keys, inventory: &mut Inventory, db: &ItemDb) {
         if keys.up {
             self.menu.prev();
         }
@@ -187,6 +210,7 @@ impl BattleScreen {
                 } else {
                     self.targets = ListMenu::new(living.len(), 4);
                     self.target_ids = living;
+                    self.target_mode = TargetMode::Attack;
                     self.phase = Phase::Target;
                 }
             }
@@ -212,11 +236,48 @@ impl BattleScreen {
                     self.phase = Phase::Items;
                 }
             }
+            Some(3) => {
+                if inventory.count(TREAT) == 0 {
+                    self.notice = "You need a Treat to tame something.".to_string();
+                } else if self.battle.tamed().len() >= self.ranch_room {
+                    self.notice = "The ranch has no room.".to_string();
+                } else {
+                    let living = self.battle.living_enemies();
+                    if living.len() == 1 {
+                        self.attempt_tame(living[0], inventory);
+                    } else {
+                        self.targets = ListMenu::new(living.len(), 4);
+                        self.target_ids = living;
+                        self.target_mode = TargetMode::Tame;
+                        self.phase = Phase::Target;
+                    }
+                }
+            }
             _ => self.submit(Action::Run),
         }
     }
 
-    fn update_target(&mut self, keys: Keys) {
+    /// Spends a Treat on trying to tame enemy `target`.
+    fn attempt_tame(&mut self, target: usize, inventory: &mut Inventory) {
+        let chance = self.tame_chance(target);
+        if chance <= 0.0 {
+            self.notice = format!("{} can't be tamed.", enemy_names(&self.kinds)[target]);
+            self.phase = Phase::Menu;
+        } else if inventory.remove(TREAT, 1) {
+            self.submit(Action::Tame { target, chance });
+        } else {
+            self.notice = "You need a Treat to tame something.".to_string();
+            self.phase = Phase::Menu;
+        }
+    }
+
+    /// The odds of taming enemy `i` right now.
+    fn tame_chance(&self, i: usize) -> f32 {
+        let stats = self.battle.enemies()[i].stats;
+        capture_chance(self.kinds[i].tameness, stats.hp, stats.max_hp)
+    }
+
+    fn update_target(&mut self, keys: Keys, inventory: &mut Inventory) {
         if keys.up {
             self.targets.prev();
         }
@@ -226,8 +287,12 @@ impl BattleScreen {
         if keys.back {
             self.phase = Phase::Menu;
         } else if keys.confirm {
-            if let Some(&target) = self.targets.selected().and_then(|i| self.target_ids.get(i)) {
-                self.submit(Action::Attack { target });
+            let Some(&target) = self.targets.selected().and_then(|i| self.target_ids.get(i)) else {
+                return;
+            };
+            match self.target_mode {
+                TargetMode::Attack => self.submit(Action::Attack { target }),
+                TargetMode::Tame => self.attempt_tame(target, inventory),
             }
         }
     }
@@ -300,6 +365,10 @@ impl BattleScreen {
                 let (lines, finish) = match outcome {
                     Outcome::Victory { xp } => {
                         let mut lines = vec![format!("Victory! Gained {xp} XP.")];
+                        let names = enemy_names(&self.kinds);
+                        for &i in self.battle.tamed() {
+                            lines.push(format!("{} joined your ranch!", names[i]));
+                        }
                         for level in self.hero.gain_xp(xp) {
                             lines.push(format!("{} reached level {level}!", self.hero.name));
                         }
@@ -422,7 +491,10 @@ impl BattleScreen {
                 let mut cx = x;
                 for (row, &enemy) in self.target_ids.iter().enumerate() {
                     let selected = self.targets.selected() == Some(row);
-                    let label = format!("{}{}", if selected { "> " } else { "  " }, names[enemy]);
+                    let mut label = format!("{}{}", if selected { "> " } else { "  " }, names[enemy]);
+                    if self.target_mode == TargetMode::Tame {
+                        label.push_str(&format!(" {}%", (self.tame_chance(enemy) * 100.0).round() as u32));
+                    }
                     renderer.draw_text(cx, y, &label, if selected { GOLD } else { Color::WHITE }, TEXT);
                     cx += measure_text(&label, TEXT).0 as i32 + 24;
                 }
@@ -489,7 +561,7 @@ mod tests {
             }
             panic!("a round never ended");
         }
-        /// Menu entry number `n` (0 = Attack ... 3 = Run).
+        /// Menu entry number `n` (0 = Attack ... 4 = Run).
         fn choose(&mut self, n: usize) {
             for _ in 0..n {
                 self.press(DOWN);
@@ -701,7 +773,7 @@ mod tests {
         let mut fled = 0;
         for seed in 0..20 {
             let mut rig = Rig::new(&fast, vec![&SLIME], seed);
-            rig.choose(3);
+            rig.choose(4);
             rig.finish_round();
             if rig.screen.phase() == Phase::Result && rig.press(CONFIRM) == Some(Finish::Fled) {
                 fled += 1;
@@ -723,5 +795,97 @@ mod tests {
         rig.screen.draw(&mut renderer); // Playing
         let mut tiny = Renderer::new(120, 90);
         rig.screen.draw(&mut tiny); // a window far too small must not panic either
+    }
+
+    // ---- taming ----
+
+    /// A fight against one slime, with treats in the bag and room in the ranch.
+    fn tame_rig(seed: u64) -> Rig {
+        let mut rig = Rig::new(&hero(), vec![&SLIME], seed);
+        rig.bag.add(&rig.db, TREAT, 5).unwrap();
+        rig.screen.set_ranch_room(2);
+        rig
+    }
+
+    #[test]
+    fn taming_needs_a_treat_and_room_and_a_tameable_target() {
+        let mut rig = Rig::new(&hero(), vec![&SLIME], 1);
+        rig.screen.set_ranch_room(2);
+        rig.choose(3);
+        assert_eq!(rig.screen.phase(), Phase::Menu);
+        assert!(rig.screen.notice().contains("Treat"));
+
+        let mut rig = tame_rig(1);
+        rig.screen.set_ranch_room(0);
+        rig.choose(3);
+        assert_eq!(rig.screen.phase(), Phase::Menu);
+        assert!(rig.screen.notice().contains("no room"));
+        assert_eq!(rig.bag.count(TREAT), 5);
+    }
+
+    #[test]
+    fn a_tame_attempt_uses_a_treat_whatever_happens() {
+        let mut rig = tame_rig(7);
+        rig.choose(3);
+        assert_eq!(rig.screen.phase(), Phase::Playing);
+        assert_eq!(rig.bag.count(TREAT), 4);
+    }
+
+    #[test]
+    fn keep_trying_until_it_works_and_the_result_reports_it() {
+        // Retry across seeds: any single try can fail, so find one that succeeds.
+        let mut won = false;
+        for seed in 0..60 {
+            let mut rig = tame_rig(seed);
+            for _ in 0..5 {
+                if rig.screen.phase() != Phase::Menu {
+                    break;
+                }
+                rig.choose(3);
+                rig.finish_round();
+            }
+            if rig.screen.phase() == Phase::Result && !rig.screen.tamed_kinds().is_empty() {
+                assert_eq!(rig.screen.tamed_kinds()[0].id, "slime");
+                assert_eq!(rig.screen.outcome(), Some(Outcome::Victory { xp: 0 }));
+                assert!(rig.screen.result_lines.iter().any(|l| l.contains("joined your ranch")));
+                assert_eq!(rig.press(CONFIRM), Some(Finish::Victory));
+                won = true;
+                break;
+            }
+        }
+        assert!(won, "70% odds should succeed within 60 seeds");
+    }
+
+    #[test]
+    fn the_odds_show_in_the_target_list_and_back_cancels() {
+        let mut rig = Rig::new(&hero(), vec![&SLIME, &BAT], 3);
+        rig.bag.add(&rig.db, TREAT, 1).unwrap();
+        rig.screen.set_ranch_room(1);
+        rig.choose(3);
+        assert_eq!(rig.screen.phase(), Phase::Target);
+        let mut renderer = Renderer::new(800, 600);
+        rig.screen.draw(&mut renderer);
+        rig.press(BACK);
+        assert_eq!(rig.screen.phase(), Phase::Menu);
+        assert_eq!(rig.bag.count(TREAT), 1, "backing out costs nothing");
+    }
+
+    #[test]
+    fn the_ranch_room_limits_how_many_one_fight_can_tame() {
+        let mut rig = Rig::new(&hero(), vec![&SLIME, &SLIME], 9);
+        rig.bag.add(&rig.db, TREAT, 9).unwrap();
+        rig.screen.set_ranch_room(1);
+        // Whatever happens, never more than 1 can be tamed.
+        for _ in 0..20 {
+            if rig.screen.phase() != Phase::Menu {
+                break;
+            }
+            rig.choose(3);
+            if rig.screen.phase() == Phase::Target {
+                rig.press(CONFIRM);
+            }
+            rig.finish_round();
+        }
+        assert!(rig.screen.tamed_kinds().len() <= 1);
     }
 }

@@ -84,6 +84,17 @@ pub fn draw_bed(renderer: &mut Renderer, camera: &Camera, rect: Rect) {
     renderer.fill_rect_world(camera, at(4.0, h * 0.4, w - 8.0, h * 0.6 - 4.0), Color::new(0.30, 0.40, 0.75, 1.0));
 }
 
+/// A little barn: red walls, a dark roof and a big door.
+pub fn draw_barn(renderer: &mut Renderer, camera: &Camera, rect: Rect) {
+    let (w, h) = (rect.size().x, rect.size().y);
+    let at = |dx: f32, dy: f32, bw: f32, bh: f32| Rect::from_min_size(rect.min + Vec2::new(dx, dy), Vec2::new(bw, bh));
+    renderer.fill_rect_world(camera, rect, Color::new(0.65, 0.2, 0.15, 1.0));
+    renderer.fill_rect_world(camera, at(0.0, 0.0, w, h * 0.35), Color::new(0.3, 0.2, 0.18, 1.0));
+    renderer.fill_rect_world(camera, at(w * 0.3, h * 0.45, w * 0.4, h * 0.55), Color::new(0.4, 0.12, 0.1, 1.0));
+    renderer.draw_rect_world(camera, at(w * 0.3, h * 0.45, w * 0.4, h * 0.55), Color::new(0.9, 0.85, 0.8, 1.0));
+    renderer.draw_rect_world(camera, rect, Color::new(0.2, 0.1, 0.08, 1.0));
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

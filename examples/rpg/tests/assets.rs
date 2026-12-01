@@ -263,3 +263,35 @@ fn forage_marks_are_booleans_on_pickups() {
         }
     }
 }
+
+#[test]
+fn the_village_has_a_barn_with_room_in_front_and_clear_surroundings() {
+    let (tiled, objects) = load("village");
+    let barns: Vec<_> = objects.props_of("barn").collect();
+    assert_eq!(barns.len(), 1);
+    let barn = barns[0].rect;
+    assert!(barn.size().x > 0.0 && barn.size().y > 0.0, "a barn needs a box");
+    assert!(!overlaps_solid(&tiled, barn), "the barn is on a wall or water");
+    let front = Rect::from_center(Vec2::new(barn.center().x, barn.max.y + 16.0), Vec2::new(20.0, 20.0));
+    assert!(!overlaps_solid(&tiled, front), "nowhere to stand in front of the barn");
+    let margin = barn.expand(Vec2::splat(24.0));
+    for tree in objects.props_of("tree") {
+        let trunk = Rect::from_center(Vec2::new(tree.pos.x, tree.pos.y - 8.0), Vec2::new(14.0, 16.0));
+        assert!(!margin.intersects(trunk), "a tree crowds the barn");
+    }
+    for kind in ["npc", "pickup", "enemy"] {
+        for p in objects.props_of(kind) {
+            assert!(!margin.contains(p.pos), "{kind} '{}' is at the barn", p.name);
+        }
+    }
+    for field in objects.props_of("field") {
+        assert!(!margin.intersects(field.rect), "the barn is on the field");
+    }
+    for spawn in &objects.spawns {
+        assert!(!margin.intersects(body_rect(spawn.pos)), "spawn '{}' is at the barn", spawn.name);
+    }
+    for warp in &objects.warps {
+        assert!(!margin.intersects(warp.rect), "the barn blocks a warp");
+    }
+    assert_eq!(objects.props_of("barn").count() + load("cabin").1.props_of("barn").count(), 1, "only the village has a barn");
+}
