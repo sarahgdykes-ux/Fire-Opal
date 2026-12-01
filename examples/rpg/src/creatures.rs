@@ -32,6 +32,34 @@ mod tests {
     }
 
     #[test]
+    fn every_fighting_species_has_a_special_move_that_shows_up_in_battle() {
+        use engine_rpg::{Action, Battle, EventKind, Rng, Stats};
+        let items = item_db();
+        let db = species_db(&items);
+        for id in ["slime", "bat", "shroomling", "fox"] {
+            let species = db.get(id).unwrap();
+            let ability = species.ability.clone().unwrap_or_else(|| panic!("{id} should have an ability"));
+            let (hp, attack, defense, speed) = species.fighter.unwrap();
+            // A long fight against a sturdy enemy; the hero is hurt so a heal is wanted.
+            let mut battle = Battle::new("Hero", Stats { max_hp: 40, hp: 12, attack: 3, defense: 0, speed: 1 }, vec![("Dummy".into(), Stats::new(900, 5, 0, 1), 1)], Rng::new(4))
+                .unwrap()
+                .with_ally("Pal", Stats::new(hp, attack, defense, speed))
+                .unwrap()
+                .with_ability(ability.clone())
+                .unwrap();
+            let mut used = false;
+            for _ in 0..12 {
+                if battle.outcome().is_some() {
+                    break;
+                }
+                let events = battle.submit(Action::Defend).unwrap();
+                used |= events.iter().any(|e| matches!(&e.kind, EventKind::Ability { ability: a, .. } if *a == ability.name));
+            }
+            assert!(used, "{id}: '{}' was never used", ability.name);
+        }
+    }
+
+    #[test]
     fn what_creatures_make_can_be_sold_for_more_than_their_food_is_worth() {
         let items = item_db();
         let db = species_db(&items);
