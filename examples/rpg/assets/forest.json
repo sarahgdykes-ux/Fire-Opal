@@ -1,0 +1,643 @@
+{
+ "type": "map",
+ "version": "1.10",
+ "tiledversion": "1.10.2",
+ "orientation": "orthogonal",
+ "renderorder": "right-down",
+ "infinite": false,
+ "width": 36,
+ "height": 28,
+ "tilewidth": 16,
+ "tileheight": 16,
+ "nextlayerid": 3,
+ "nextobjectid": 33,
+ "tilesets": [
+ {
+  "firstgid": 1,
+  "name": "terrain",
+  "image": "tiles.png",
+  "imagewidth": 80,
+  "imageheight": 16,
+  "tilewidth": 16,
+  "tileheight": 16,
+  "columns": 5,
+  "tilecount": 5,
+  "tiles": [
+   {
+    "id": 2,
+    "properties": [
+     {
+      "name": "solid",
+      "type": "bool",
+      "value": true
+     }
+    ]
+   },
+   {
+    "id": 3,
+    "properties": [
+     {
+      "name": "solid",
+      "type": "bool",
+      "value": true
+     }
+    ]
+   }
+  ]
+ }
+],
+ "layers": [
+  {
+   "id": 1,
+   "name": "ground",
+   "type": "tilelayer",
+   "width": 36,
+   "height": 28,
+   "x": 0,
+   "y": 0,
+   "opacity": 1,
+   "visible": true,
+   "data": [
+   3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,
+   3,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,4,4,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,3,
+   3,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,4,4,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,3,
+   3,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,4,4,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,3,
+   3,1,1,1,1,1,1,1,3,3,1,1,1,1,1,1,1,1,4,4,1,1,1,1,1,1,4,4,4,4,4,1,1,1,1,3,
+   3,1,1,1,1,1,1,1,3,3,1,1,1,1,1,1,1,1,4,4,1,1,1,1,1,1,4,4,4,4,4,1,1,1,1,3,
+   3,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,4,4,1,1,1,1,1,1,4,4,4,4,4,1,1,1,1,3,
+   3,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,4,4,1,1,1,1,1,1,4,4,4,4,4,1,1,1,1,3,
+   3,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,4,4,1,1,1,1,1,1,4,4,4,4,4,1,1,1,1,3,
+   3,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,4,4,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,3,
+   3,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,4,4,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,3,
+   3,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,4,4,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,3,
+   2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,5,5,2,2,2,2,2,2,2,2,2,1,1,1,1,1,1,3,
+   2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,5,5,2,2,2,2,2,2,2,2,2,1,1,1,1,1,1,3,
+   2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,5,5,2,2,2,2,2,2,2,2,2,1,1,1,1,1,1,3,
+   3,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,4,4,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,3,
+   3,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,4,4,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,3,
+   3,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,4,4,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,3,
+   3,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,4,4,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,3,
+   3,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,4,4,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,3,
+   3,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,4,4,1,1,1,1,3,3,3,1,1,1,1,1,1,1,1,3,
+   3,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,4,4,1,1,1,1,3,3,3,1,1,1,1,1,1,1,1,3,
+   3,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,4,4,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,3,
+   3,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,4,4,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,3,
+   3,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,4,4,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,3,
+   3,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,4,4,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,3,
+   3,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,4,4,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,3,
+   3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3
+   ]
+  },
+  {
+   "id": 2,
+   "name": "objects",
+   "type": "objectgroup",
+   "draworder": "topdown",
+   "x": 0,
+   "y": 0,
+   "opacity": 1,
+   "visible": true,
+   "objects": [
+ {
+  "id": 1,
+  "name": "gate",
+  "type": "spawn",
+  "class": "spawn",
+  "x": 40,
+  "y": 216,
+  "width": 0,
+  "height": 0,
+  "point": true,
+  "rotation": 0,
+  "visible": true
+ },
+ {
+  "id": 2,
+  "name": "to village",
+  "type": "warp",
+  "class": "warp",
+  "x": 0,
+  "y": 192,
+  "width": 16,
+  "height": 48,
+  "rotation": 0,
+  "visible": true,
+  "properties": [
+   {
+    "name": "map",
+    "type": "string",
+    "value": "village"
+   },
+   {
+    "name": "spawn",
+    "type": "string",
+    "value": "forest_gate"
+   }
+  ]
+ },
+ {
+  "id": 3,
+  "name": "Forager",
+  "type": "npc",
+  "class": "npc",
+  "x": 104,
+  "y": 176,
+  "width": 0,
+  "height": 0,
+  "point": true,
+  "rotation": 0,
+  "visible": true,
+  "properties": [
+   {
+    "name": "text",
+    "type": "string",
+    "value": "Mushrooms and berries, picked fresh this morning.\n\nShroomlings and foxes can't resist them, if you are brave enough to tame one.\n\nAnd I will buy whatever you gather in these woods."
+   },
+   {
+    "name": "shop",
+    "type": "string",
+    "value": "forager"
+   }
+  ]
+ },
+ {
+  "id": 4,
+  "name": "",
+  "type": "tree",
+  "class": "tree",
+  "x": 40,
+  "y": 64,
+  "width": 0,
+  "height": 0,
+  "point": true,
+  "rotation": 0,
+  "visible": true
+ },
+ {
+  "id": 5,
+  "name": "",
+  "type": "tree",
+  "class": "tree",
+  "x": 72,
+  "y": 128,
+  "width": 0,
+  "height": 0,
+  "point": true,
+  "rotation": 0,
+  "visible": true
+ },
+ {
+  "id": 6,
+  "name": "",
+  "type": "tree",
+  "class": "tree",
+  "x": 56,
+  "y": 336,
+  "width": 0,
+  "height": 0,
+  "point": true,
+  "rotation": 0,
+  "visible": true
+ },
+ {
+  "id": 7,
+  "name": "",
+  "type": "tree",
+  "class": "tree",
+  "x": 104,
+  "y": 400,
+  "width": 0,
+  "height": 0,
+  "point": true,
+  "rotation": 0,
+  "visible": true
+ },
+ {
+  "id": 8,
+  "name": "",
+  "type": "tree",
+  "class": "tree",
+  "x": 168,
+  "y": 64,
+  "width": 0,
+  "height": 0,
+  "point": true,
+  "rotation": 0,
+  "visible": true
+ },
+ {
+  "id": 9,
+  "name": "",
+  "type": "tree",
+  "class": "tree",
+  "x": 200,
+  "y": 144,
+  "width": 0,
+  "height": 0,
+  "point": true,
+  "rotation": 0,
+  "visible": true
+ },
+ {
+  "id": 10,
+  "name": "",
+  "type": "tree",
+  "class": "tree",
+  "x": 232,
+  "y": 96,
+  "width": 0,
+  "height": 0,
+  "point": true,
+  "rotation": 0,
+  "visible": true
+ },
+ {
+  "id": 11,
+  "name": "",
+  "type": "tree",
+  "class": "tree",
+  "x": 184,
+  "y": 320,
+  "width": 0,
+  "height": 0,
+  "point": true,
+  "rotation": 0,
+  "visible": true
+ },
+ {
+  "id": 12,
+  "name": "",
+  "type": "tree",
+  "class": "tree",
+  "x": 248,
+  "y": 288,
+  "width": 0,
+  "height": 0,
+  "point": true,
+  "rotation": 0,
+  "visible": true
+ },
+ {
+  "id": 13,
+  "name": "",
+  "type": "tree",
+  "class": "tree",
+  "x": 264,
+  "y": 64,
+  "width": 0,
+  "height": 0,
+  "point": true,
+  "rotation": 0,
+  "visible": true
+ },
+ {
+  "id": 14,
+  "name": "",
+  "type": "tree",
+  "class": "tree",
+  "x": 344,
+  "y": 80,
+  "width": 0,
+  "height": 0,
+  "point": true,
+  "rotation": 0,
+  "visible": true
+ },
+ {
+  "id": 15,
+  "name": "",
+  "type": "tree",
+  "class": "tree",
+  "x": 376,
+  "y": 160,
+  "width": 0,
+  "height": 0,
+  "point": true,
+  "rotation": 0,
+  "visible": true
+ },
+ {
+  "id": 16,
+  "name": "",
+  "type": "tree",
+  "class": "tree",
+  "x": 360,
+  "y": 288,
+  "width": 0,
+  "height": 0,
+  "point": true,
+  "rotation": 0,
+  "visible": true
+ },
+ {
+  "id": 17,
+  "name": "",
+  "type": "tree",
+  "class": "tree",
+  "x": 456,
+  "y": 416,
+  "width": 0,
+  "height": 0,
+  "point": true,
+  "rotation": 0,
+  "visible": true
+ },
+ {
+  "id": 18,
+  "name": "",
+  "type": "tree",
+  "class": "tree",
+  "x": 536,
+  "y": 208,
+  "width": 0,
+  "height": 0,
+  "point": true,
+  "rotation": 0,
+  "visible": true
+ },
+ {
+  "id": 19,
+  "name": "",
+  "type": "tree",
+  "class": "tree",
+  "x": 520,
+  "y": 336,
+  "width": 0,
+  "height": 0,
+  "point": true,
+  "rotation": 0,
+  "visible": true
+ },
+ {
+  "id": 20,
+  "name": "",
+  "type": "tree",
+  "class": "tree",
+  "x": 536,
+  "y": 96,
+  "width": 0,
+  "height": 0,
+  "point": true,
+  "rotation": 0,
+  "visible": true
+ },
+ {
+  "id": 21,
+  "name": "",
+  "type": "tree",
+  "class": "tree",
+  "x": 120,
+  "y": 272,
+  "width": 0,
+  "height": 0,
+  "point": true,
+  "rotation": 0,
+  "visible": true
+ },
+ {
+  "id": 22,
+  "name": "",
+  "type": "tree",
+  "class": "tree",
+  "x": 344,
+  "y": 400,
+  "width": 0,
+  "height": 0,
+  "point": true,
+  "rotation": 0,
+  "visible": true
+ },
+ {
+  "id": 23,
+  "name": "mushroom1",
+  "type": "pickup",
+  "class": "pickup",
+  "x": 88,
+  "y": 280,
+  "width": 0,
+  "height": 0,
+  "point": true,
+  "rotation": 0,
+  "visible": true,
+  "properties": [
+   {
+    "name": "item",
+    "type": "string",
+    "value": "mushroom"
+   },
+   {
+    "name": "forage",
+    "type": "bool",
+    "value": true
+   }
+  ]
+ },
+ {
+  "id": 24,
+  "name": "mushroom2",
+  "type": "pickup",
+  "class": "pickup",
+  "x": 184,
+  "y": 152,
+  "width": 0,
+  "height": 0,
+  "point": true,
+  "rotation": 0,
+  "visible": true,
+  "properties": [
+   {
+    "name": "item",
+    "type": "string",
+    "value": "mushroom"
+   },
+   {
+    "name": "forage",
+    "type": "bool",
+    "value": true
+   }
+  ]
+ },
+ {
+  "id": 25,
+  "name": "mushroom3",
+  "type": "pickup",
+  "class": "pickup",
+  "x": 360,
+  "y": 312,
+  "width": 0,
+  "height": 0,
+  "point": true,
+  "rotation": 0,
+  "visible": true,
+  "properties": [
+   {
+    "name": "item",
+    "type": "string",
+    "value": "mushroom"
+   },
+   {
+    "name": "forage",
+    "type": "bool",
+    "value": true
+   }
+  ]
+ },
+ {
+  "id": 26,
+  "name": "berry1",
+  "type": "pickup",
+  "class": "pickup",
+  "x": 56,
+  "y": 168,
+  "width": 0,
+  "height": 0,
+  "point": true,
+  "rotation": 0,
+  "visible": true,
+  "properties": [
+   {
+    "name": "item",
+    "type": "string",
+    "value": "berry"
+   },
+   {
+    "name": "forage",
+    "type": "bool",
+    "value": true
+   }
+  ]
+ },
+ {
+  "id": 27,
+  "name": "berry2",
+  "type": "pickup",
+  "class": "pickup",
+  "x": 248,
+  "y": 360,
+  "width": 0,
+  "height": 0,
+  "point": true,
+  "rotation": 0,
+  "visible": true,
+  "properties": [
+   {
+    "name": "item",
+    "type": "string",
+    "value": "berry"
+   },
+   {
+    "name": "forage",
+    "type": "bool",
+    "value": true
+   }
+  ]
+ },
+ {
+  "id": 28,
+  "name": "berry3",
+  "type": "pickup",
+  "class": "pickup",
+  "x": 456,
+  "y": 264,
+  "width": 0,
+  "height": 0,
+  "point": true,
+  "rotation": 0,
+  "visible": true,
+  "properties": [
+   {
+    "name": "item",
+    "type": "string",
+    "value": "berry"
+   },
+   {
+    "name": "forage",
+    "type": "bool",
+    "value": true
+   }
+  ]
+ },
+ {
+  "id": 29,
+  "name": "shroom1",
+  "type": "enemy",
+  "class": "enemy",
+  "x": 392,
+  "y": 104,
+  "width": 0,
+  "height": 0,
+  "point": true,
+  "rotation": 0,
+  "visible": true,
+  "properties": [
+   {
+    "name": "kinds",
+    "type": "string",
+    "value": "shroomling"
+   }
+  ]
+ },
+ {
+  "id": 30,
+  "name": "shroom2",
+  "type": "enemy",
+  "class": "enemy",
+  "x": 216,
+  "y": 392,
+  "width": 0,
+  "height": 0,
+  "point": true,
+  "rotation": 0,
+  "visible": true,
+  "properties": [
+   {
+    "name": "kinds",
+    "type": "string",
+    "value": "shroomling,shroomling"
+   }
+  ]
+ },
+ {
+  "id": 31,
+  "name": "fox1",
+  "type": "enemy",
+  "class": "enemy",
+  "x": 440,
+  "y": 296,
+  "width": 0,
+  "height": 0,
+  "point": true,
+  "rotation": 0,
+  "visible": true,
+  "properties": [
+   {
+    "name": "kinds",
+    "type": "string",
+    "value": "fox"
+   }
+  ]
+ },
+ {
+  "id": 32,
+  "name": "pack2",
+  "type": "enemy",
+  "class": "enemy",
+  "x": 504,
+  "y": 392,
+  "width": 0,
+  "height": 0,
+  "point": true,
+  "rotation": 0,
+  "visible": true,
+  "properties": [
+   {
+    "name": "kinds",
+    "type": "string",
+    "value": "fox,shroomling"
+   }
+  ]
+ }
+]
+  }
+ ]
+}

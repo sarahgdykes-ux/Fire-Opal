@@ -11,6 +11,10 @@
     {"id": "pumpkin", "name": "Pumpkin", "description": "Heavy, sweet and filling.", "icon": 8, "heal": 14, "value": 140},
     {"id": "treat", "name": "Treat", "description": "Wild creatures find these hard to resist. Used to tame.", "icon": 9, "value": 6},
     {"id": "slime_jelly", "name": "Slime Jelly", "description": "Wobbly, sweet and oddly useful.", "icon": 10, "value": 25},
-    {"id": "bat_down", "name": "Bat Down", "description": "Impossibly soft.", "icon": 11, "value": 60}
+    {"id": "bat_down", "name": "Bat Down", "description": "Impossibly soft.", "icon": 11, "value": 60},
+    {"id": "mushroom", "name": "Mushroom", "description": "A fat red-capped mushroom. Best cooked.", "icon": 12, "heal": 7, "value": 18},
+    {"id": "berry", "name": "Forest Berries", "description": "Tart and sweet, stains your fingers.", "icon": 13, "heal": 4, "value": 10},
+    {"id": "spore_dust", "name": "Spore Dust", "description": "Makes you sneeze. Alchemists love it.", "icon": 14, "value": 30},
+    {"id": "fox_fur", "name": "Fox Fur", "description": "Warm, thick and russet.", "icon": 15, "value": 75}
   ]
 }

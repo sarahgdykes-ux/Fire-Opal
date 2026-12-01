@@ -152,6 +152,10 @@ Everyone acts once per round, fastest first (the hero wins ties). Actions are `A
 
 In `examples/rpg`, objects with Class `enemy` and a `kinds` property (for example `slime,bat`, up to four) stand in the map; walking into one starts a battle. Winning removes it for good and gives XP, running leaves you alone for a couple of seconds, and losing wakes you in the village at full health. Potions and apples heal from the menu (Tab, Items, E) or in battle. Level, XP, HP and beaten enemies are saved; older save files without them still load. Add your own enemy kinds in `examples/rpg/assets/data/enemies.json`.
 
+#### The forest
+
+The village road continues east through a gap in the wall (a `warp` object with `map` = `forest`, `spawn` = `gate`) into `examples/rpg/assets/forest.json`: a river with a bridge, a pond, foraged mushrooms and berries that regrow, shroomlings and foxes (both tameable), and a Forager whose stall buys what you gather. The west end of the forest road leads home. To add another map, write the Tiled file, add it to `MAPS` in `examples/rpg/src/main.rs` and `examples/rpg/tests/assets.rs`, then give it a `warp` and a matching `spawn` at each end; the asset tests check that every warp lands on a real spawn, nothing stands in a wall, and every enemy kind, item and shop it names exists.
+
 ### Calendar and farming
 ```rust
 let mut calendar = Calendar::new();                    // Spring 1, Year 1, 6:00 AM
