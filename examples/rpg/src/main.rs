@@ -21,7 +21,7 @@ use engine_input::KeyCode;
 use engine_rpg::{
     find_interaction, wrap_text, y_sort, Calendar, Conversation, CropDb, Direction, Farm, Hero,
     Inventory, ItemDb, ListMenu, MapObjects, Node, Rng, SaveData, SaveError, Script, SkillDb,
-    Skills, TopDownMover,
+    Skills, TopDownMover, Wallet,
 };
 use engine_tiled::{Properties, TiledMap};
 
@@ -30,12 +30,17 @@ mod enemies;
 mod farming;
 mod items;
 mod progression;
+mod shop_screen;
+mod shops;
 
 use battle::{BattleScreen, Finish, Keys};
 use enemies::EnemyKind;
 use farming::Tool;
+use shop_screen::ShopScreen;
 
 /// World units per Tiled pixel: the 16px art is drawn at 2x.
+/// Gold in the purse at the start of a new game.
+const START_GOLD: u32 = 100;
 const SCALE: f32 = 2.0;
 const WALK_SPEED: f32 = 140.0;
 const PLAYER_BOX: f32 = 20.0; // collision box is a square around the body centre
@@ -228,6 +233,7 @@ struct Npc {
     rect: Rect, // blocks movement and is what "talk" reaches
     sprite: Sprite,
     script: Script,
+    shop: Option<String>, // opens this shop when the conversation ends
 }
 
 /// Things every area needs that are loaded once.
@@ -365,8 +371,15 @@ fn load_area(
             .with_pivot(Vec2::new(0.5, 1.0))
             .with_scale(Vec2::new(2.0, 2.0))
             .with_position(prop.pos);
+        let shop = prop.properties.get_str("shop").map(str::to_string);
+        if let Some(id) = &shop {
+            if shops::shop(&assets.db, id).is_none() {
+                return Err(format!("{name}: npc '{}' uses unknown shop '{id}'", prop.name));
+            }
+        }
         npcs.push(Npc {
             name: prop.name.clone(),
+            shop,
             feet: prop.pos,
             rect: Rect::from_center(Vec2::new(prop.pos.x, prop.pos.y - 7.0), Vec2::new(20.0, 14.0)),
             sprite,
@@ -666,6 +679,9 @@ struct RpgGame {
     prompt_bed: bool,
     skills: Skills,
     skill_db: SkillDb,
+    gold: Wallet,
+    shop: Option<ShopScreen>,
+    talk_shop: Option<String>, // the shop to open once the current conversation ends
 }
 
 impl RpgGame {
@@ -714,6 +730,9 @@ impl RpgGame {
             prompt_bed: false,
             skills: Skills::new(&skill_db),
             skill_db,
+            gold: Wallet::new(START_GOLD),
+            shop: None,
+            talk_shop: None,
         }
     }
 
@@ -766,6 +785,7 @@ impl RpgGame {
             return false;
         };
         let script = self.area.npcs[i].script.clone();
+        self.talk_shop = self.area.npcs[i].shop.clone();
         self.talk = Some(Conversation::start(script, dialogue_wrap(window_width)));
         self.prompt_npc = None;
         true
@@ -794,6 +814,26 @@ impl RpgGame {
         }
         if talk.is_finished() {
             self.talk = None;
+            if let Some(id) = self.talk_shop.take() {
+                self.open_shop(&id);
+            }
+        }
+    }
+
+    /// Opens the shop called `id` (the stock depends on today's season).
+    fn open_shop(&mut self, id: &str) {
+        if let Some(shop) = shops::shop(&self.assets.db, id) {
+            self.shop = Some(ShopScreen::new(shop, self.calendar.season(), &self.assets.db, &self.inventory));
+        }
+    }
+
+    /// Runs one frame of an open shop. Closes it when the player leaves.
+    fn update_shop(&mut self, keys: shop_screen::Keys) {
+        let Some(screen) = self.shop.as_mut() else {
+            return;
+        };
+        if screen.update(keys, &self.assets.db, &mut self.inventory, &mut self.gold) {
+            self.shop = None;
         }
     }
 
@@ -849,7 +889,7 @@ impl RpgGame {
 
     /// Whether the game clock is running (it stops for conversations, menus and battles).
     fn time_flows(&self) -> bool {
-        self.talk.is_none() && self.pause.is_none() && self.battle.is_none()
+        self.talk.is_none() && self.pause.is_none() && self.battle.is_none() && self.shop.is_none()
     }
 
     /// Lets `dt` seconds of real time pass. Reaching bedtime makes the hero pass out.
@@ -1142,6 +1182,7 @@ impl RpgGame {
         self.calendar.save_into(&mut data)?;
         self.farm.save_into(&mut data)?;
         self.skills.save_into(&mut data)?;
+        self.gold.save_into(&mut data)?;
         let mut defeated: Vec<&String> = self.defeated.iter().collect();
         defeated.sort();
         for key in defeated {
@@ -1182,6 +1223,8 @@ impl RpgGame {
         let calendar = if data.get("calendar.day").is_some() { Calendar::load_from(data)? } else { Calendar::new() };
         let farm = Farm::load_from(data, &self.crops)?;
         let skills = Skills::load_from(data, &self.skill_db)?;
+        // Older saves have no purse: start with the usual pocket money.
+        let gold = if data.get("gold").is_some() { Wallet::load_from(data)? } else { Wallet::new(START_GOLD) };
 
         let area = load_area(&map, &self.assets, &picked, &defeated).map_err(SaveError)?;
         let body = Self::player_rect_at(pos);
@@ -1200,6 +1243,9 @@ impl RpgGame {
         self.calendar = calendar;
         self.farm = farm;
         self.skills = skills;
+        self.gold = gold;
+        self.shop = None;
+        self.talk_shop = None;
         self.prompt_bed = false;
         self.defeated = defeated;
         self.battle = None;
@@ -1227,7 +1273,7 @@ impl RpgGame {
     /// player is standing on one.
     fn step(&mut self, dt: f32) {
         self.prev_pos = self.pos;
-        let frozen = self.talk.is_some() || self.pause.is_some() || self.battle.is_some();
+        let frozen = self.talk.is_some() || self.pause.is_some() || self.battle.is_some() || self.shop.is_some();
         let input = if frozen { Vec2::ZERO } else { self.input };
         let motion = self.mover.steer(input) * dt;
 
@@ -1372,6 +1418,17 @@ impl Game for RpgGame {
             self.update_battle(dt, Keys { confirm, back, up, down });
         } else if self.talk.is_some() {
             self.update_talk(dt, confirm, up, down);
+        } else if self.shop.is_some() {
+            let pressed = |keys: [KeyCode; 2]| keys.iter().any(|k| keyboard.is_just_pressed(*k));
+            self.update_shop(shop_screen::Keys {
+                confirm,
+                all: use_key,
+                back,
+                up,
+                down,
+                left: pressed([KeyCode::A, KeyCode::Left]),
+                right: pressed([KeyCode::D, KeyCode::Right]),
+            });
         } else if self.pause.is_some() {
             self.update_pause(confirm, back, up, down);
         } else if menu_key {
@@ -1472,10 +1529,11 @@ impl Game for RpgGame {
 
             renderer.draw_text(10, 10, &self.area.name, Color::WHITE, 2);
             let hud = format!(
-                "Lv {}  HP {}/{}   Tips: {}   Bag: {}/{}",
+                "Lv {}  HP {}/{}   Gold: {}   Tips: {}   Bag: {}/{}",
                 self.hero.level(),
                 self.hero.hp(),
                 self.hero.max_hp(),
+                self.gold.gold(),
                 self.tips,
                 self.inventory.len(),
                 self.inventory.capacity()
@@ -1497,6 +1555,9 @@ impl Game for RpgGame {
             }
             if let Some(talk) = &self.talk {
                 draw_dialogue(renderer, talk);
+            }
+            if let Some(shop) = &self.shop {
+                shop.draw(renderer, &self.assets.db, &self.inventory, &self.gold);
             }
             if let Some(pause) = &self.pause {
                 draw_pause(renderer, pause, &self.inventory, &self.assets.db, &self.hero, &self.calendar, &self.skills, &self.skill_db);
@@ -1653,7 +1714,7 @@ mod tests {
     #[test]
     fn npcs_come_from_the_map_and_block_walking() {
         let mut game = RpgGame::new();
-        assert_eq!(game.area.npcs.len(), 1);
+        assert_eq!(game.area.npcs.len(), 2, "the Elder and the Merchant");
         stand_below(&mut game, "Elder");
         let before = game.pos;
         settle(&mut game, Vec2::new(0.0, -1.0), 60); // push up into the Elder
@@ -2740,5 +2801,120 @@ mod tests {
             assert!(game.apply_save(&data).is_err(), "{key}={value}");
             assert_eq!(game.to_save().unwrap(), before);
         }
+    }
+
+    // ---- shops and gold ----
+
+    fn talk_through(game: &mut RpgGame) {
+        for _ in 0..200 {
+            if game.talk.is_none() {
+                return;
+            }
+            game.update_talk(1.0, true, false, false);
+        }
+        panic!("the conversation never ended");
+    }
+
+    fn keys() -> shop_screen::Keys {
+        shop_screen::Keys::default()
+    }
+
+    #[test]
+    fn talking_to_the_merchant_ends_in_the_shop() {
+        let mut game = RpgGame::new();
+        stand_below(&mut game, "Merchant");
+        assert!(game.start_talk(800.0));
+        assert!(game.shop.is_none(), "the greeting comes first");
+        talk_through(&mut game);
+        assert!(game.shop.is_some());
+        assert!(game.talk_shop.is_none());
+    }
+
+    #[test]
+    fn ordinary_npcs_do_not_open_a_shop() {
+        let mut game = RpgGame::new();
+        stand_below(&mut game, "Elder");
+        assert!(game.start_talk(800.0));
+        talk_through(&mut game);
+        assert!(game.shop.is_none());
+    }
+
+    #[test]
+    fn a_new_game_starts_with_pocket_money_and_buying_works() {
+        let mut game = RpgGame::new();
+        assert_eq!(game.gold.gold(), START_GOLD);
+        game.calendar = Calendar::new();
+        let season = game.calendar.season();
+        game.open_shop("general");
+        game.update_shop(shop_screen::Keys { confirm: true, ..keys() });
+        let listing_price = shops::general_store(&game.assets.db).stock(season)[0].price;
+        assert_eq!(game.gold.gold(), START_GOLD - listing_price);
+        assert_eq!(game.inventory.len(), 1);
+    }
+
+    #[test]
+    fn selling_a_harvest_earns_gold() {
+        let mut game = RpgGame::new();
+        give(&mut game, "pumpkin", 2);
+        game.open_shop("general");
+        game.update_shop(shop_screen::Keys { right: true, ..keys() });
+        game.update_shop(shop_screen::Keys { all: true, ..keys() });
+        assert_eq!(game.gold.gold(), START_GOLD + 280);
+        assert_eq!(game.inventory.count("pumpkin"), 0);
+    }
+
+    #[test]
+    fn time_and_walking_stop_while_shopping_and_resume_after() {
+        let mut game = RpgGame::new();
+        game.open_shop("general");
+        assert!(!game.time_flows());
+        let (clock, pos) = (game.calendar.clock_text(), game.pos);
+        game.input = Vec2::new(1.0, 0.0);
+        game.tick_time(600.0);
+        game.step(0.5);
+        assert_eq!((game.calendar.clock_text(), game.pos), (clock, pos));
+        game.update_shop(shop_screen::Keys { back: true, ..keys() });
+        assert!(game.shop.is_none() && game.time_flows());
+    }
+
+    #[test]
+    fn gold_survives_saving_and_loading() {
+        let mut game = RpgGame::new();
+        game.gold = Wallet::new(777);
+        let data = game.to_save().unwrap();
+        let mut other = RpgGame::new();
+        other.apply_save(&data).unwrap();
+        assert_eq!(other.gold.gold(), 777);
+    }
+
+    #[test]
+    fn old_saves_without_gold_still_load_with_pocket_money() {
+        let mut game = RpgGame::new();
+        game.gold = Wallet::new(777);
+        let text = game.to_save().unwrap().to_text();
+        let old: String = text.lines().filter(|l| !l.starts_with("gold")).map(|l| format!("{l}\n")).collect();
+        let data = SaveData::from_text(&old).unwrap();
+        assert!(data.get("gold").is_none());
+        game.apply_save(&data).unwrap();
+        assert_eq!(game.gold.gold(), START_GOLD);
+    }
+
+    #[test]
+    fn a_bad_gold_value_is_refused_and_changes_nothing() {
+        let mut game = RpgGame::new();
+        game.gold = Wallet::new(50);
+        let mut data = game.to_save().unwrap();
+        data.set("gold", engine_rpg::MAX_GOLD + 1).unwrap();
+        assert!(game.apply_save(&data).is_err());
+        assert_eq!(game.gold.gold(), 50);
+    }
+
+    #[test]
+    fn loading_closes_an_open_shop() {
+        let mut game = RpgGame::new();
+        let data = game.to_save().unwrap();
+        game.open_shop("general");
+        game.apply_save(&data).unwrap();
+        assert!(game.shop.is_none());
     }
 }

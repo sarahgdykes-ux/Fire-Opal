@@ -2,7 +2,7 @@
 //! selection, Y-sorting, spawn points / warps read from Tiled maps, text
 //! wrapping, branching dialogue, "talk to the thing in front of me", items and
 //! inventory, list menus, save files, turn-based combat with levelling, a
-//! calendar, farming, and skills that level up with use.
+//! calendar, farming, and skills that level up with use, and shops.
 //! Everything here is plain logic (no window, no rendering), so it is easy to
 //! test and to reuse from any game loop.
 
@@ -19,6 +19,7 @@ pub mod mover;
 pub mod objects;
 pub mod rng;
 pub mod save;
+pub mod shop;
 pub mod skills;
 pub mod text;
 pub mod ysort;
@@ -34,6 +35,7 @@ pub use inventory::{Inventory, InventoryError, ItemDb, ItemDef, Slot};
 pub use menu::ListMenu;
 pub use rng::Rng;
 pub use save::{SaveData, SaveError};
+pub use shop::{Listing, Shop, ShopError, Wallet, MAX_GOLD};
 pub use skills::{xp_to_next, SkillDb, SkillDef, SkillError, Skills};
 pub use mover::TopDownMover;
 pub use objects::{MapObjects, ObjectError, Prop, Spawn, Warp};

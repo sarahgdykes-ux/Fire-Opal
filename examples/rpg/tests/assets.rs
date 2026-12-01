@@ -124,7 +124,7 @@ fn npcs_stand_on_open_ground_clear_of_spawns_and_have_something_to_say() {
             }
         }
     }
-    assert_eq!(found, 2, "the Elder and the Hermit");
+    assert_eq!(found, 3, "the Elder, the Merchant and the Hermit");
 }
 
 #[test]
