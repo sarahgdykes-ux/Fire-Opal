@@ -14,6 +14,7 @@ pub mod error;
 pub mod layer;
 pub mod map;
 pub mod render;
+pub mod tiled;
 pub mod tileset;
 
 pub use collision::MoveResult;

@@ -13,7 +13,8 @@ The engine is built with a modular crate structure:
 - **engine-physics**: Rigid body dynamics, AABB colliders, collision detection/resolution, and spatial hash broadphase
 - **engine-input**: Keyboard, mouse, and input mapping system
 - **engine-audio**: Sound loading and playback using rodio (temporarily disabled due to build issues)
-- **engine-rpg**: Top-down RPG building blocks: four-way `Direction`, `TopDownMover` (input to velocity, facing, idle/walk clip names) and `y_sort`
+- **engine-tiled**: Reads maps saved from the [Tiled](https://www.mapeditor.org/) editor as JSON (no dependencies): tile layers, object layers, custom properties, `solid` tiles
+- **engine-rpg**: Top-down RPG building blocks: four-way `Direction`, `TopDownMover` (input to velocity, facing, idle/walk clip names), `y_sort`, and `MapObjects` (spawn points, warps and props from a Tiled map)
 - **engine-ui**: UI elements (buttons, labels, panels) with layout and interaction
 - **engine**: Main engine loop with winit window integration
 
@@ -84,6 +85,17 @@ let moved = map.move_rect(player_rect, velocity * dt);    // slides along walls 
 if moved.hit_down { /* standing on the ground */ }
 ```
 Tile id `0` is empty and ids `1..` index the atlas left-to-right, top-to-bottom (Tiled's numbering). Solidity is a per-tile property of the tileset.
+
+### Tiled maps
+```rust
+let tiled = TiledMap::from_json_str(include_str!("village.json"))?;
+let tileset = Tileset::from_png("tiles.png", 16, 16)?.with_solid(&tiled.solid_tile_ids());
+let map = TileMap::from_tiled(&tiled, tileset, 2.0)?;     // 2.0 = world units per Tiled pixel
+let objects = MapObjects::from_tiled(&tiled, 2.0)?;       // Class `spawn` / `warp`; anything else is a prop
+let feet = objects.spawn("start");                        // Option<Vec2>
+if let Some(warp) = objects.warp_at(player_rect) { /* load warp.map, appear at warp.spawn */ }
+```
+In Tiled: tick the boolean tile property `solid` on tiles that block movement; give objects a Class (`spawn`; `warp` with string properties `map` and optional `spawn`); save as JSON with the tile layer format set to CSV and the tileset embedded. Hidden tile layers still collide, so a hidden collision layer works. Unsupported features are reported as errors, not skipped. See `examples/rpg/assets`.
 
 ### UI
 - UI elements: Panels, Buttons, Labels (with rendered text, `text_scale`, centered button text)
@@ -158,7 +170,7 @@ The example opens a window; the FPS counter is in the window title. Debug builds
 - More physics features (rotation, polygons, continuous collision detection)
 - Scene management
 - Particle system
-- Tiled (.tmx/.json) map import, animated tiles, tile flipping
+- Tiled: external tilesets, several tilesets per map, base64/compressed layers, infinite maps, animated tiles, tile flipping
 - Asset hot-reloading
 - More UI elements (sliders, text inputs, scroll views)
 - Animation events (e.g. footstep callbacks), blending and easing; Aseprite/atlas JSON import
