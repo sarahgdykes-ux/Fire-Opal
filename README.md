@@ -14,7 +14,7 @@ The engine is built with a modular crate structure:
 - **engine-input**: Keyboard, mouse, and input mapping system
 - **engine-audio**: Sound loading and playback using rodio (temporarily disabled due to build issues)
 - **engine-tiled**: Reads maps saved from the [Tiled](https://www.mapeditor.org/) editor as JSON (no dependencies): tile layers, object layers, custom properties, `solid` tiles
-- **engine-rpg**: Top-down RPG building blocks: four-way `Direction`, `TopDownMover` (input to velocity, facing, idle/walk clip names), `y_sort`, `MapObjects` (spawn points, warps and props from a Tiled map), `wrap_text`, branching `Script`/`Conversation` dialogue with a typewriter effect, `find_interaction` (talk to what's in front of you), `ItemDb`/`Inventory` (stacking items with a fixed number of slots), `ListMenu` (cursor and scrolling for menus), `SaveData` (readable `key=value` save files), a `Calendar` (clock, days, seasons), farming (`CropDb`, `Farm`), and turn-based combat: `Battle` (rounds, speed order, crits, defend, run), `Hero` (levels and XP) and a seedable `Rng`
+- **engine-rpg**: Top-down RPG building blocks: four-way `Direction`, `TopDownMover` (input to velocity, facing, idle/walk clip names), `y_sort`, `MapObjects` (spawn points, warps and props from a Tiled map), `wrap_text`, branching `Script`/`Conversation` dialogue with a typewriter effect, `find_interaction` (talk to what's in front of you), `ItemDb`/`Inventory` (stacking items with a fixed number of slots), `ListMenu` (cursor and scrolling for menus), `SaveData` (readable `key=value` save files), a `Calendar` (clock, days, seasons), farming (`CropDb`, `Farm`), skills that level with use (`SkillDb`, `Skills`), and turn-based combat: `Battle` (rounds, speed order, crits, defend, run), `Hero` (levels and XP) and a seedable `Rng`
 - **engine-ui**: UI elements (buttons, labels, panels) with layout and interaction
 - **engine**: Main engine loop with winit window integration
 
@@ -173,6 +173,19 @@ let (item, qty) = farm.harvest(&crops, "village", (27, 19))?;   // refused until
 A game day is 6 AM to 2 AM and takes about 14 real minutes; four seasons of 28 days make a year. Crops only grow on days they were watered, the soil dries every night, and a crop that doesn't suit the new season withers. Everything saves with `save_into` and loads with `load_from` (checked, like the other save data).
 
 In `examples/rpg`: draw a box object with Class `field` in Tiled to mark where soil can be tilled, and a box with Class `bed` to place a bed (stand in front and press E to sleep). Keys 1 to 4 pick the Hoe, Watering Can, Seeds (press 3 again for the next seed type) or Hand, and F uses the tool on the tile in front. The clock stops during conversations, menus and battles, the screen darkens at night outdoors, and passing out at bedtime wakes you in the cabin on half health. Crops are defined in `examples/rpg/src/farming.rs`; harvested crops heal when eaten from the menu. Older saves without a calendar or farm still load.
+
+### Skills
+```rust
+let db = SkillDb::new(vec![SkillDef::new("farming", "Farming"), SkillDef::new("foraging", "Foraging")])?;
+let mut skills = Skills::new(&db);                     // every skill at level 1
+let levels = skills.gain("farming", 12)?;              // levels reached, e.g. [2] (empty if none)
+skills.level("farming"); skills.progress("farming");   // 2, Some((xp, needed)) - None at the maximum
+skills.save_into(&mut save)?;                          // skill.farming.level / skill.farming.xp
+let skills = Skills::load_from(&save, &db)?;           // checked; skills missing from old saves start at 1
+```
+Going from level L to L+1 takes `20 * L + 10` experience (30, 50, 70, ...), so a default 10-level skill takes 990 in all. The engine only counts experience; your game decides what each level unlocks.
+
+In `examples/rpg` there are two skills (`examples/rpg/src/progression.rs`). **Farming** earns experience from tilling, watering a planted crop, planting and harvesting (more for slower crops), and from level 5 (and 10) each harvest gives +1 (+2). **Foraging** earns experience from pickups marked with a `forage` boolean property in Tiled (the apples), and from level 3 (and 7) those give +1 (+2). Level-ups appear in the message line, and the menu's Skills page shows levels, progress bars and the next perk. Older saves without skills still load.
 
 ### UI
 - UI elements: Panels, Buttons, Labels (with rendered text, `text_scale`, centered button text)
