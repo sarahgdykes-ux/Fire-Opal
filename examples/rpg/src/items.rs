@@ -6,15 +6,15 @@ use engine_rpg::{ItemDb, ItemDef};
 
 pub fn item_db() -> ItemDb {
     ItemDb::new(vec![
-        ItemDef::new("apple", "Apple", "A crisp red apple.").with_max_stack(9).with_icon(0).with_heal(5),
-        ItemDef::new("potion", "Potion", "Smells faintly of mint.").with_max_stack(5).with_icon(1).with_heal(20),
+        ItemDef::new("apple", "Apple", "A crisp red apple.").with_max_stack(9).with_icon(0).with_heal(5).with_value(4),
+        ItemDef::new("potion", "Potion", "Smells faintly of mint.").with_max_stack(5).with_icon(1).with_heal(20).with_value(20),
         ItemDef::new("old_key", "Old Key", "Opens something, somewhere.").with_max_stack(1).with_icon(2),
-        ItemDef::new("turnip_seed", "Turnip Seeds", "Plant in spring. Ripe in 4 days.").with_icon(3),
-        ItemDef::new("tomato_seed", "Tomato Seeds", "Plant in summer. Ripe in 6 days, then again every 3.").with_icon(4),
-        ItemDef::new("pumpkin_seed", "Pumpkin Seeds", "Plant in autumn. Ripe in 8 days.").with_icon(5),
-        ItemDef::new("turnip", "Turnip", "Crunchy and a little bitter.").with_icon(6).with_heal(6),
-        ItemDef::new("tomato", "Tomato", "Sun-warm and juicy.").with_icon(7).with_heal(8),
-        ItemDef::new("pumpkin", "Pumpkin", "Heavy, sweet and filling.").with_icon(8).with_heal(14),
+        ItemDef::new("turnip_seed", "Turnip Seeds", "Plant in spring. Ripe in 4 days.").with_icon(3).with_value(10),
+        ItemDef::new("tomato_seed", "Tomato Seeds", "Plant in summer. Ripe in 6 days, then again every 3.").with_icon(4).with_value(15),
+        ItemDef::new("pumpkin_seed", "Pumpkin Seeds", "Plant in autumn. Ripe in 8 days.").with_icon(5).with_value(30),
+        ItemDef::new("turnip", "Turnip", "Crunchy and a little bitter.").with_icon(6).with_heal(6).with_value(45),
+        ItemDef::new("tomato", "Tomato", "Sun-warm and juicy.").with_icon(7).with_heal(8).with_value(35),
+        ItemDef::new("pumpkin", "Pumpkin", "Heavy, sweet and filling.").with_icon(8).with_heal(14).with_value(140),
     ])
     .expect("the item definitions are valid")
 }

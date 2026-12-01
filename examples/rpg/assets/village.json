@@ -10,7 +10,7 @@
  "tilewidth": 16,
  "tileheight": 16,
  "nextlayerid": 3,
- "nextobjectid": 314,
+ "nextobjectid": 315,
  "tilesets": [
   {
    "firstgid": 1,
@@ -284,6 +284,31 @@
        "name": "text",
        "type": "string",
        "value": "Welcome to Fire Opal village, traveller.\n\nThe cabin up north belongs to an old hermit. He gives odd advice, but it is free.\n\nWalk into his door to go inside."
+      }
+     ]
+    },
+    {
+     "id": 314,
+     "name": "Merchant",
+     "type": "npc",
+     "class": "npc",
+     "x": 264,
+     "y": 300,
+     "width": 0,
+     "height": 0,
+     "point": true,
+     "rotation": 0,
+     "visible": true,
+     "properties": [
+      {
+       "name": "text",
+       "type": "string",
+       "value": "Fresh seeds for the season, and I buy whatever you grow!"
+      },
+      {
+       "name": "shop",
+       "type": "string",
+       "value": "general"
       }
      ]
     },

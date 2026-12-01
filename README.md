@@ -14,7 +14,7 @@ The engine is built with a modular crate structure:
 - **engine-input**: Keyboard, mouse, and input mapping system
 - **engine-audio**: Sound loading and playback using rodio (temporarily disabled due to build issues)
 - **engine-tiled**: Reads maps saved from the [Tiled](https://www.mapeditor.org/) editor as JSON (no dependencies): tile layers, object layers, custom properties, `solid` tiles
-- **engine-rpg**: Top-down RPG building blocks: four-way `Direction`, `TopDownMover` (input to velocity, facing, idle/walk clip names), `y_sort`, `MapObjects` (spawn points, warps and props from a Tiled map), `wrap_text`, branching `Script`/`Conversation` dialogue with a typewriter effect, `find_interaction` (talk to what's in front of you), `ItemDb`/`Inventory` (stacking items with a fixed number of slots), `ListMenu` (cursor and scrolling for menus), `SaveData` (readable `key=value` save files), a `Calendar` (clock, days, seasons), farming (`CropDb`, `Farm`), skills that level with use (`SkillDb`, `Skills`), and turn-based combat: `Battle` (rounds, speed order, crits, defend, run), `Hero` (levels and XP) and a seedable `Rng`
+- **engine-rpg**: Top-down RPG building blocks: four-way `Direction`, `TopDownMover` (input to velocity, facing, idle/walk clip names), `y_sort`, `MapObjects` (spawn points, warps and props from a Tiled map), `wrap_text`, branching `Script`/`Conversation` dialogue with a typewriter effect, `find_interaction` (talk to what's in front of you), `ItemDb`/`Inventory` (stacking items with a fixed number of slots), `ListMenu` (cursor and scrolling for menus), `SaveData` (readable `key=value` save files), a `Calendar` (clock, days, seasons), farming (`CropDb`, `Farm`), skills that level with use (`SkillDb`, `Skills`), shops and gold (`Shop`, `Listing`, `Wallet`), and turn-based combat: `Battle` (rounds, speed order, crits, defend, run), `Hero` (levels and XP) and a seedable `Rng`
 - **engine-ui**: UI elements (buttons, labels, panels) with layout and interaction
 - **engine**: Main engine loop with winit window integration
 
@@ -186,6 +186,23 @@ let skills = Skills::load_from(&save, &db)?;           // checked; skills missin
 Going from level L to L+1 takes `20 * L + 10` experience (30, 50, 70, ...), so a default 10-level skill takes 990 in all. The engine only counts experience; your game decides what each level unlocks.
 
 In `examples/rpg` there are two skills (`examples/rpg/src/progression.rs`). **Farming** earns experience from tilling, watering a planted crop, planting and harvesting (more for slower crops), and from level 5 (and 10) each harvest gives +1 (+2). **Foraging** earns experience from pickups marked with a `forage` boolean property in Tiled (the apples), and from level 3 (and 7) those give +1 (+2). Level-ups appear in the message line, and the menu's Skills page shows levels, progress bars and the next perk. Older saves without skills still load.
+
+### Shops and gold
+
+```rust
+let item = ItemDef::new("turnip", "Turnip", "Crunchy.").with_value(45);   // what shops pay (0 = can't be sold)
+let shop = Shop::new(&db, "General Store", vec![
+    Listing::new("turnip_seed", 20).in_seasons(&[Season::Spring]),       // only stocked in spring
+    Listing::new("potion", 40),                                           // all year
+])?;                                                                      // listings are checked against the ItemDb
+let cost = shop.buy(&db, &mut inventory, &mut wallet, calendar.season(), "potion", 2)?;
+let earned = shop.sell(&db, &mut inventory, &mut wallet, "turnip", 5)?;
+wallet.save_into(&mut save)?;                                             // key: gold
+```
+
+Buying and selling are all-or-nothing: not enough gold, a full bag, a full purse or too few items refuse the whole trade and change nothing, with a message saying why. A purse holds up to 9,999,999 gold.
+
+In `examples/rpg` a Merchant stands near the start (an NPC with a `shop` property naming a shop in `examples/rpg/src/shops.rs`); talk to him and the shop opens after his greeting. Buy and Sell tabs: **E** trades one, **F** buys as many as you can afford and carry or sells the whole stack, **A/D** switch tabs, **Esc** leaves. Time and walking pause while shopping. Prices live in `shops.rs`, sale values in `items.rs`. New games start with 100 gold; older saves without a purse load with 100 too.
 
 ### UI
 - UI elements: Panels, Buttons, Labels (with rendered text, `text_scale`, centered button text)
