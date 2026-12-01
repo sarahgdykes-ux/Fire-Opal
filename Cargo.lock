@@ -1271,6 +1271,8 @@ version = "0.1.0"
 dependencies = [
  "engine",
  "engine-core",
+ "engine-graphics",
+ "engine-input",
  "engine-rpg",
  "engine-tiled",
 ]

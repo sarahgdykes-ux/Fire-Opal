@@ -1,7 +1,8 @@
 //! Top-down RPG starter: four-way walking with directional animation, tile
 //! and tree collision, a following camera, Y-sorting, and maps loaded from
 //! Tiled JSON files (`assets/*.json`) with spawn points, warps between maps
-//! and trees placed as map objects. Edit the maps in the Tiled editor.
+//! and trees and NPCs placed as map objects, plus a typewriter dialogue box
+//! with branching choices. Edit the maps in the Tiled editor.
 
 use std::sync::Arc;
 
@@ -10,10 +11,14 @@ use engine::{
     Tileset,
 };
 use engine_core::{Color, Rect, Vec2};
-use engine_rpg::{y_sort, Direction, MapObjects, TopDownMover};
-use engine_tiled::TiledMap;
+use engine_graphics::{font::measure_text, Renderer};
+use engine_input::KeyCode;
+use engine_rpg::{
+    find_interaction, wrap_text, y_sort, Conversation, Direction, MapObjects, Node, Script,
+    TopDownMover,
+};
+use engine_tiled::{Properties, TiledMap};
 
-const TILE: f32 = 32.0; // world units per tile (16px art drawn at 2x)
 /// World units per Tiled pixel: the 16px art is drawn at 2x.
 const SCALE: f32 = 2.0;
 const WALK_SPEED: f32 = 140.0;
@@ -25,6 +30,13 @@ const MAPS: [(&str, &str); 2] = [
     ("village", include_str!("../assets/village.json")),
     ("cabin", include_str!("../assets/cabin.json")),
 ];
+/// How far in front of the player (world units) they can reach to talk.
+const TALK_REACH: f32 = 14.0;
+const TEXT_SCALE: u32 = 2; // dialogue text size: 16px glyphs
+const LINE_HEIGHT: i32 = 20;
+const BOX_MARGIN: f32 = 20.0;
+const BOX_HEIGHT: f32 = 170.0;
+const BOX_PADDING: f32 = 16.0;
 const START_MAP: &str = "village";
 const START_SPAWN: &str = "start";
 
@@ -88,11 +100,10 @@ fn fill(tex: &mut Texture, frame: usize, x: i32, y: i32, w: i32, h: i32, color: 
     }
 }
 
-fn draw_character_frame(tex: &mut Texture, dir: Direction, pose: usize) {
+fn draw_character_frame(tex: &mut Texture, dir: Direction, pose: usize, shirt: Color) {
     let frame = dir_index(dir) * 3 + pose;
     let skin = Color::new(0.96, 0.76, 0.60, 1.0);
     let hair = Color::new(0.35, 0.20, 0.10, 1.0);
-    let shirt = Color::new(0.85, 0.20, 0.20, 1.0);
     let pants = Color::new(0.20, 0.30, 0.70, 1.0);
     let shoes = Color::new(0.15, 0.10, 0.10, 1.0);
 
@@ -135,11 +146,14 @@ fn draw_character_frame(tex: &mut Texture, dir: Direction, pose: usize) {
     }
 }
 
-fn make_player_sheet() -> SpriteSheet {
+const PLAYER_SHIRT: Color = Color { r: 0.85, g: 0.20, b: 0.20, a: 1.0 };
+const NPC_SHIRT: Color = Color { r: 0.25, g: 0.60, b: 0.35, a: 1.0 };
+
+fn make_character_sheet(shirt: Color) -> SpriteSheet {
     let mut tex = Texture::new(FRAME * 12, FRAME);
     for dir in Direction::ALL {
         for pose in 0..3 {
-            draw_character_frame(&mut tex, dir, pose);
+            draw_character_frame(&mut tex, dir, pose, shirt);
         }
     }
     SpriteSheet::new(tex, FRAME, FRAME)
@@ -180,6 +194,21 @@ fn make_tree_texture() -> Texture {
     tex
 }
 
+/// A character standing in a map that the player can talk to.
+struct Npc {
+    name: String,
+    feet: Vec2,
+    rect: Rect, // blocks movement and is what "talk" reaches
+    sprite: Sprite,
+    script: Script,
+}
+
+/// Things every area needs that are loaded once.
+struct Assets {
+    tree_texture: Arc<Texture>,
+    npc_sheet: SpriteSheet,
+}
+
 /// One loaded map: tiles, objects from its Tiled file, and scenery.
 struct Area {
     name: String,
@@ -187,9 +216,38 @@ struct Area {
     objects: MapObjects,
     trees: Vec<Sprite>,
     trunks: Vec<Rect>, // tree trunks block movement; the foliage does not
+    npcs: Vec<Npc>,
 }
 
-fn load_area(name: &str, tree_texture: &Arc<Texture>) -> Result<Area, String> {
+/// The conversation for an NPC: a code-defined branching script if its `script`
+/// property names one, otherwise its `text` property split into pages.
+fn npc_script(name: &str, properties: &Properties) -> Result<Script, String> {
+    if let Some(key) = properties.get_str("script") {
+        return match key {
+            "hermit" => Ok(hermit_script()),
+            other => Err(format!("npc '{name}' uses unknown script '{other}'")),
+        };
+    }
+    let text = properties
+        .get_str("text")
+        .ok_or_else(|| format!("npc '{name}' needs a 'text' or 'script' property"))?;
+    Script::from_pages(name, text).map_err(|e| format!("npc '{name}': {e}"))
+}
+
+fn hermit_script() -> Script {
+    Script::new(vec![
+        Node::say("hello", "Hermit", "Hm? A visitor. Care for some advice?")
+            .choice("Yes please", Some("advice"))
+            .choice("No thanks", Some("bye"))
+            .choice("Say that again", Some("hello")),
+        Node::say("advice", "Hermit", "Never trust a tree that stands perfectly still. They are up to something.")
+            .with_event("tip"),
+        Node::say("bye", "Hermit", "Suit yourself. The door is behind you."),
+    ])
+    .expect("the hermit's script is valid")
+}
+
+fn load_area(name: &str, assets: &Assets) -> Result<Area, String> {
     let (_, text) = MAPS
         .iter()
         .find(|(n, _)| *n == name)
@@ -203,19 +261,78 @@ fn load_area(name: &str, tree_texture: &Arc<Texture>) -> Result<Area, String> {
     let mut trunks = Vec::new();
     for tree in objects.props_of("tree") {
         trees.push(
-            Sprite::new(tree_texture.clone())
+            Sprite::new(assets.tree_texture.clone())
                 .with_pivot(Vec2::new(0.5, 1.0)) // bottom-centre: position is the base of the trunk
                 .with_scale(Vec2::new(2.0, 2.0))
                 .with_position(tree.pos),
         );
         trunks.push(Rect::from_center(Vec2::new(tree.pos.x, tree.pos.y - 8.0), Vec2::new(14.0, 16.0)));
     }
-    Ok(Area { name: name.to_string(), map, objects, trees, trunks })
+
+    let mut npcs = Vec::new();
+    for prop in objects.props_of("npc") {
+        let sprite = assets
+            .npc_sheet
+            .sprite(0) // standing, facing down
+            .expect("frame 0 exists")
+            .with_pivot(Vec2::new(0.5, 1.0))
+            .with_scale(Vec2::new(2.0, 2.0))
+            .with_position(prop.pos);
+        npcs.push(Npc {
+            name: prop.name.clone(),
+            feet: prop.pos,
+            rect: Rect::from_center(Vec2::new(prop.pos.x, prop.pos.y - 7.0), Vec2::new(20.0, 14.0)),
+            sprite,
+            script: npc_script(&prop.name, &prop.properties).map_err(|e| format!("{name}: {e}"))?,
+        });
+    }
+    Ok(Area { name: name.to_string(), map, objects, trees, trunks, npcs })
+}
+
+/// The dialogue's wrapping for a window `window_width` pixels wide.
+fn dialogue_wrap(window_width: f32) -> impl Fn(&str) -> Vec<String> + 'static {
+    let max_width = (window_width - 2.0 * BOX_MARGIN - 2.0 * BOX_PADDING).max(16.0);
+    move |text| wrap_text(text, max_width, |s| measure_text(s, TEXT_SCALE).0 as f32)
+}
+
+fn draw_dialogue(renderer: &mut Renderer, talk: &Conversation) {
+    let (w, h) = (renderer.width() as f32, renderer.height() as f32);
+    let rect = Rect::from_min_size(
+        Vec2::new(BOX_MARGIN, h - BOX_HEIGHT - BOX_MARGIN),
+        Vec2::new(w - 2.0 * BOX_MARGIN, BOX_HEIGHT),
+    );
+    renderer.fill_rect(rect, Color::new(0.05, 0.05, 0.12, 1.0));
+    renderer.draw_rect(rect, Color::WHITE);
+
+    let x = (rect.min.x + BOX_PADDING) as i32;
+    let mut y = (rect.min.y + 12.0) as i32;
+    renderer.draw_text(x, y, talk.speaker(), Color::new(1.0, 0.85, 0.3, 1.0), TEXT_SCALE);
+    y += 28;
+    for line in talk.visible_lines() {
+        if !line.is_empty() {
+            renderer.draw_text(x, y, &line, Color::WHITE, TEXT_SCALE);
+        }
+        y += LINE_HEIGHT;
+    }
+    if talk.is_complete() {
+        for (i, choice) in talk.choices().iter().enumerate() {
+            let selected = i == talk.selected();
+            let color = if selected { Color::new(1.0, 0.85, 0.3, 1.0) } else { Color::WHITE };
+            let label = format!("{} {}", if selected { ">" } else { " " }, choice.text);
+            renderer.draw_text(x + 8, y, &label, color, TEXT_SCALE);
+            y += LINE_HEIGHT;
+        }
+        if talk.choices().is_empty() {
+            let (tw, th) = measure_text("E", TEXT_SCALE);
+            let (px, py) = (rect.max.x as i32 - tw as i32 - 14, rect.max.y as i32 - th as i32 - 10);
+            renderer.draw_text(px, py, "E", Color::new(0.7, 0.7, 0.7, 1.0), TEXT_SCALE);
+        }
+    }
 }
 
 struct RpgGame {
     area: Area,
-    tree_texture: Arc<Texture>,
+    assets: Assets,
     pos: Vec2,      // centre of the player's collision box
     prev_pos: Vec2, // position before the last fixed step, for smooth rendering
     input: Vec2,
@@ -223,24 +340,30 @@ struct RpgGame {
     sprite: Sprite,
     animator: Animator,
     camera_ready: bool,
+    talk: Option<Conversation>,
+    prompt_npc: Option<usize>, // the NPC in front of the player, if any
+    tips: u32,                 // how many pieces of advice the hermit has given
 }
 
 impl RpgGame {
     fn new() -> Self {
-        let sheet = make_player_sheet();
+        let sheet = make_character_sheet(PLAYER_SHIRT);
         let sprite = sheet
             .sprite(0)
             .expect("frame 0 exists")
             .with_pivot(Vec2::new(0.5, 1.0)) // bottom-centre: position is the feet
             .with_scale(Vec2::new(2.0, 2.0));
 
-        let tree_texture = Arc::new(make_tree_texture());
-        let area = load_area(START_MAP, &tree_texture).expect("the bundled start map is valid");
+        let assets = Assets {
+            tree_texture: Arc::new(make_tree_texture()),
+            npc_sheet: make_character_sheet(NPC_SHIRT),
+        };
+        let area = load_area(START_MAP, &assets).expect("the bundled start map is valid");
         let feet = area.objects.spawn(START_SPAWN).expect("the start map has a 'start' spawn");
         let pos = Vec2::new(feet.x, feet.y - FEET_OFFSET);
         Self {
             area,
-            tree_texture,
+            assets,
             pos,
             prev_pos: pos,
             input: Vec2::ZERO,
@@ -248,6 +371,9 @@ impl RpgGame {
             sprite,
             animator: make_player_animator(&sheet),
             camera_ready: false,
+            talk: None,
+            prompt_npc: None,
+            tips: 0,
         }
     }
 
@@ -255,14 +381,16 @@ impl RpgGame {
         Rect::from_center(center, Vec2::new(PLAYER_BOX, PLAYER_BOX))
     }
 
-    fn hits_trunk(&self, rect: Rect) -> bool {
+    /// Whether `rect` overlaps a tree trunk or a person.
+    fn hits_obstacle(&self, rect: Rect) -> bool {
         self.area.trunks.iter().any(|t| t.intersects(rect))
+            || self.area.npcs.iter().any(|n| n.rect.intersects(rect))
     }
 
     /// Switches to map `map` and puts the player at its spawn `spawn`. If the
     /// map or spawn doesn't exist the player stays where they are.
     fn enter(&mut self, map: &str, spawn: &str) -> Result<(), String> {
-        let area = load_area(map, &self.tree_texture)?;
+        let area = load_area(map, &self.assets)?;
         let feet = area
             .objects
             .spawn(spawn)
@@ -271,20 +399,66 @@ impl RpgGame {
         self.prev_pos = self.pos; // no sliding in from the old map
         self.area = area;
         self.camera_ready = false; // snap the camera to the new place
+        self.prompt_npc = None;
         Ok(())
     }
 
+    /// The NPC the player could talk to right now (in front of them and in reach).
+    fn npc_in_front(&self) -> Option<usize> {
+        let rects: Vec<Rect> = self.area.npcs.iter().map(|n| n.rect).collect();
+        find_interaction(Self::player_rect_at(self.pos), self.mover.facing(), TALK_REACH, &rects)
+    }
+
+    /// Starts talking to the NPC in front of the player. Returns whether anyone was there.
+    fn start_talk(&mut self, window_width: f32) -> bool {
+        let Some(i) = self.npc_in_front() else {
+            return false;
+        };
+        let script = self.area.npcs[i].script.clone();
+        self.talk = Some(Conversation::start(script, dialogue_wrap(window_width)));
+        self.prompt_npc = None;
+        true
+    }
+
+    /// Runs one frame of an open conversation: typing, the confirm and
+    /// up/down keys, and events. Closes it when it ends.
+    fn update_talk(&mut self, dt: f32, confirm: bool, up: bool, down: bool) {
+        let Some(talk) = self.talk.as_mut() else {
+            return;
+        };
+        talk.update(dt);
+        if up {
+            talk.select_prev();
+        }
+        if down {
+            talk.select_next();
+        }
+        if confirm {
+            talk.advance();
+        }
+        for event in talk.take_events() {
+            if event == "tip" {
+                self.tips += 1;
+            }
+        }
+        if talk.is_finished() {
+            self.talk = None;
+        }
+    }
+
     /// Advances the player by one fixed step of `dt` seconds. Each axis is
-    /// resolved on its own so the player slides along walls and trunks. Ends
-    /// by following a warp if the player is standing on one.
+    /// resolved on its own so the player slides along walls and obstacles.
+    /// The player stands still while talking. Ends by following a warp if the
+    /// player is standing on one.
     fn step(&mut self, dt: f32) {
         self.prev_pos = self.pos;
-        let motion = self.mover.steer(self.input) * dt;
+        let input = if self.talk.is_some() { Vec2::ZERO } else { self.input };
+        let motion = self.mover.steer(input) * dt;
 
         let mut rect = Self::player_rect_at(self.pos);
         for part in [Vec2::new(motion.x, 0.0), Vec2::new(0.0, motion.y)] {
             let moved = self.area.map.move_rect(rect, part).rect;
-            if !self.hits_trunk(moved) {
+            if !self.hits_obstacle(moved) {
                 rect = moved;
             }
         }
@@ -336,10 +510,23 @@ impl Game for RpgGame {
         if input_map.is_action_pressed(InputAction::MoveDown, keyboard, mouse) {
             input.y += 1.0;
         }
+        let confirm = [KeyCode::E, KeyCode::Enter, KeyCode::Space]
+            .iter()
+            .any(|k| keyboard.is_just_pressed(*k));
+        let up = [KeyCode::W, KeyCode::Up].iter().any(|k| keyboard.is_just_pressed(*k));
+        let down = [KeyCode::S, KeyCode::Down].iter().any(|k| keyboard.is_just_pressed(*k));
         self.input = input;
 
         let dt = engine.delta_time();
         let alpha = engine.alpha();
+        let window_width = engine.renderer().map_or(800.0, |r| r.width() as f32);
+
+        if self.talk.is_some() {
+            self.update_talk(dt, confirm, up, down);
+        } else if confirm {
+            self.start_talk(window_width);
+        }
+        self.prompt_npc = if self.talk.is_none() { self.npc_in_front() } else { None };
         self.animate(dt, alpha);
 
         let target = self.render_pos(alpha);
@@ -360,18 +547,32 @@ impl Game for RpgGame {
             renderer.clear();
             self.area.map.render(renderer, camera);
 
-            // Trees and the player share one list sorted by feet, so lower
-            // things draw in front of higher ones.
+            // Trees, people and the player share one list sorted by feet, so
+            // lower things draw in front of higher ones.
             let mut drawables: Vec<&Sprite> = self.area.trees.iter().collect();
+            drawables.extend(self.area.npcs.iter().map(|n| &n.sprite));
             drawables.push(&self.sprite);
             y_sort(&mut drawables, |s| s.position.y);
             for sprite in drawables {
                 renderer.draw_sprite(camera, sprite);
             }
 
+            // Name tags (and a talk prompt) above NPCs: world position to screen.
+            for (i, npc) in self.area.npcs.iter().enumerate() {
+                let label = if self.prompt_npc == Some(i) { format!("{}  [E] talk", npc.name) } else { npc.name.clone() };
+                let screen = camera.world_to_screen(Vec2::new(npc.feet.x, npc.feet.y - 60.0));
+                let half_width = measure_text(&label, 1).0 as i32 / 2;
+                renderer.draw_text(screen.x as i32 - half_width, screen.y as i32, &label, Color::WHITE, 1);
+            }
+
             renderer.draw_text(10, 10, &self.area.name, Color::WHITE, 2);
+            renderer.draw_text(10, 34, &format!("Tips: {}", self.tips), Color::new(1.0, 0.85, 0.3, 1.0), 1);
             let y = renderer.height() as i32 - 18;
-            renderer.draw_text(10, y, "WASD: walk   walk into the cabin door", Color::WHITE, 1);
+            renderer.draw_text(10, y, "WASD: walk   E: talk   W/S: choose", Color::WHITE, 1);
+
+            if let Some(talk) = &self.talk {
+                draw_dialogue(renderer, talk);
+            }
         }
     }
 }
@@ -396,14 +597,26 @@ mod tests {
         Vec2::new(feet.x, feet.y - FEET_OFFSET)
     }
 
+    /// Puts the player just below the NPC `name`, facing up at it.
+    fn stand_below(game: &mut RpgGame, name: &str) {
+        let npc = game.area.npcs.iter().find(|n| n.name == name).expect("npc exists");
+        game.pos = Vec2::new(npc.rect.center().x, npc.rect.max.y + FEET_OFFSET + 1.0);
+        game.prev_pos = game.pos;
+        game.mover.steer(Vec2::new(0.0, -1.0)); // face up
+    }
+
+    fn assets() -> Assets {
+        Assets { tree_texture: Arc::new(make_tree_texture()), npc_sheet: make_character_sheet(NPC_SHIRT) }
+    }
+
     #[test]
     fn every_bundled_map_loads() {
-        let tex = Arc::new(make_tree_texture());
+        let assets = assets();
         for (name, _) in MAPS {
-            let area = load_area(name, &tex).unwrap_or_else(|e| panic!("{e}"));
+            let area = load_area(name, &assets).unwrap_or_else(|e| panic!("{e}"));
             assert_eq!(area.name, name);
         }
-        assert!(load_area("nowhere", &tex).is_err());
+        assert!(load_area("nowhere", &assets).is_err());
     }
 
     #[test]
@@ -411,7 +624,7 @@ mod tests {
         let game = RpgGame::new();
         let rect = RpgGame::player_rect_at(game.pos);
         assert!(!game.area.map.overlaps_solid(rect));
-        assert!(!game.hits_trunk(rect));
+        assert!(!game.hits_obstacle(rect));
     }
 
     #[test]
@@ -450,7 +663,7 @@ mod tests {
         game.pos = Vec2::new(trunk.center().x - 96.0, trunk.center().y);
         game.prev_pos = game.pos;
         settle(&mut game, Vec2::new(1.0, 0.0), 300);
-        assert!(!game.hits_trunk(RpgGame::player_rect_at(game.pos)));
+        assert!(!game.hits_obstacle(RpgGame::player_rect_at(game.pos)));
         assert!(game.pos.x < trunk.center().x, "walked through the trunk");
     }
 
@@ -482,12 +695,101 @@ mod tests {
     }
 
     #[test]
+    fn npcs_come_from_the_map_and_block_walking() {
+        let mut game = RpgGame::new();
+        assert_eq!(game.area.npcs.len(), 1);
+        stand_below(&mut game, "Elder");
+        let before = game.pos;
+        settle(&mut game, Vec2::new(0.0, -1.0), 60); // push up into the Elder
+        assert!(game.pos.y < before.y + 0.01 && game.pos.y > before.y - 3.0, "walked into the NPC");
+        assert!(!game.hits_obstacle(RpgGame::player_rect_at(game.pos)));
+    }
+
+    #[test]
+    fn talking_needs_an_npc_in_front() {
+        let mut game = RpgGame::new();
+        assert!(!game.start_talk(800.0), "nobody near the spawn");
+        stand_below(&mut game, "Elder");
+        game.mover.steer(Vec2::new(0.0, 1.0)); // turn away from the Elder
+        assert!(!game.start_talk(800.0), "facing away");
+        game.mover.steer(Vec2::new(0.0, -1.0));
+        assert!(game.start_talk(800.0));
+        assert!(game.talk.is_some());
+    }
+
+    #[test]
+    fn the_player_stands_still_while_talking() {
+        let mut game = RpgGame::new();
+        stand_below(&mut game, "Elder");
+        game.start_talk(800.0);
+        let before = game.pos;
+        settle(&mut game, Vec2::new(1.0, 0.0), 30);
+        assert_eq!(game.pos, before);
+        assert_eq!(game.mover.clip(), "idle_up");
+    }
+
+    #[test]
+    fn a_text_property_becomes_pages_that_end_the_conversation() {
+        let mut game = RpgGame::new();
+        stand_below(&mut game, "Elder");
+        game.start_talk(800.0);
+        for _ in 0..10 {
+            game.update_talk(100.0, true, false, false); // finish typing, then next page
+            if game.talk.is_none() {
+                break;
+            }
+        }
+        assert!(game.talk.is_none(), "three pages end after a few confirms");
+        assert_eq!(game.tips, 0);
+    }
+
+    #[test]
+    fn the_hermit_gives_a_tip_only_if_asked() {
+        let mut game = RpgGame::new();
+        game.enter("cabin", "door").unwrap();
+        stand_below(&mut game, "Hermit");
+        assert!(game.start_talk(800.0));
+        game.update_talk(100.0, false, false, false); // type the page out
+        game.update_talk(0.0, true, false, false); // "Yes please" (the first choice)
+        game.update_talk(100.0, false, false, false);
+        game.update_talk(0.0, true, false, false); // finish the advice page
+        assert!(game.talk.is_none());
+        assert_eq!(game.tips, 1);
+
+        assert!(game.start_talk(800.0));
+        game.update_talk(100.0, false, false, false);
+        game.update_talk(0.0, false, false, true); // down to "No thanks"
+        game.update_talk(0.0, true, false, false);
+        game.update_talk(100.0, false, false, false);
+        game.update_talk(0.0, true, false, false);
+        assert!(game.talk.is_none());
+        assert_eq!(game.tips, 1, "declining gives no tip");
+    }
+
+    #[test]
+    fn every_npc_has_a_valid_script() {
+        let assets = assets();
+        for (name, _) in MAPS {
+            load_area(name, &assets).unwrap_or_else(|e| panic!("{e}"));
+        }
+        assert!(npc_script("X", &Properties::default()).is_err(), "needs text or script");
+    }
+
+    #[test]
+    fn dialogue_text_fits_the_box() {
+        let wrap = dialogue_wrap(800.0);
+        for line in wrap("A fairly long sentence that has to wrap across more than one line of the box, for sure.") {
+            assert!(measure_text(&line, TEXT_SCALE).0 as f32 <= 800.0 - 2.0 * BOX_MARGIN - 2.0 * BOX_PADDING);
+        }
+    }
+
+    #[test]
     fn every_clip_the_mover_can_ask_for_exists() {
         for dir in Direction::ALL {
             for walking in [false, true] {
                 let mut m = TopDownMover::new(1.0).with_facing(dir);
                 m.report_motion(if walking { Vec2::new(1.0, 0.0) } else { Vec2::ZERO });
-                let mut animator = make_player_animator(&make_player_sheet());
+                let mut animator = make_player_animator(&make_character_sheet(PLAYER_SHIRT));
                 assert!(animator.play(m.clip()), "missing clip {}", m.clip());
                 assert_eq!(animator.current_name(), Some(m.clip()));
             }

@@ -100,3 +100,29 @@ fn trees_stand_on_open_ground() {
         assert!(!overlaps_solid(&tiled, probe), "a tree at {:?} is in a wall", tree.pos);
     }
 }
+
+#[test]
+fn npcs_stand_on_open_ground_clear_of_spawns_and_have_something_to_say() {
+    let mut found = 0;
+    for (name, _) in MAPS {
+        let (tiled, objects) = load(name);
+        for npc in objects.props_of("npc") {
+            found += 1;
+            let rect = Rect::from_center(Vec2::new(npc.pos.x, npc.pos.y - 7.0), Vec2::new(20.0, 14.0));
+            assert!(!overlaps_solid(&tiled, rect), "{name}: '{}' stands in a wall", npc.name);
+            for spawn in &objects.spawns {
+                assert!(!rect.intersects(body_rect(spawn.pos)), "{name}: '{}' is on spawn '{}'", npc.name, spawn.name);
+            }
+            for warp in &objects.warps {
+                assert!(!rect.intersects(warp.rect), "{name}: '{}' blocks a warp", npc.name);
+            }
+            let text = npc.properties.get_str("text");
+            let script = npc.properties.get_str("script");
+            assert!(text.is_some() != script.is_some(), "{name}: '{}' needs exactly one of 'text' / 'script'", npc.name);
+            if let Some(text) = text {
+                engine_rpg::Script::from_pages(&npc.name, text).unwrap_or_else(|e| panic!("{name}: {e}"));
+            }
+        }
+    }
+    assert_eq!(found, 2, "the Elder and the Hermit");
+}
