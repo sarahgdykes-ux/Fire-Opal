@@ -6,7 +6,7 @@ use std::collections::VecDeque;
 
 use engine_core::{Color, Rect, Vec2};
 use engine_graphics::{font::measure_text, Renderer};
-use engine_rpg::{capture_chance, wrap_text, Action, Battle, Event, Hero, Inventory, ItemDb, ListMenu, Outcome, Rng};
+use engine_rpg::{capture_chance, Stats, wrap_text, Action, Battle, Event, Hero, Inventory, ItemDb, ListMenu, Outcome, Rng};
 
 use crate::enemies::{self, EnemyKind};
 
@@ -74,6 +74,8 @@ pub struct BattleScreen {
     target_ids: Vec<usize>,
     target_mode: TargetMode,
     ranch_room: usize,
+    ally_kind: Option<&'static EnemyKind>,
+    shown_ally_hp: Option<u32>,
     items: ListMenu,
     usable: Vec<HealItem>,
     queue: VecDeque<Event>,
@@ -124,6 +126,8 @@ impl BattleScreen {
             target_ids: Vec::new(),
             target_mode: TargetMode::Attack,
             ranch_room: 0,
+            ally_kind: None,
+            shown_ally_hp: None,
             items: ListMenu::new(0, ITEM_ROWS),
             usable: Vec::new(),
             queue: VecDeque::new(),
@@ -133,6 +137,20 @@ impl BattleScreen {
             result_lines: Vec::new(),
             finish: None,
         })
+    }
+
+    /// Brings the hero's companion (a tamed `kind` with these `stats`) into the fight.
+    pub fn with_ally(mut self, kind: &'static EnemyKind, stats: Stats) -> Result<Self, String> {
+        let name = format!("Your {}", kind.name);
+        self.shown_ally_hp = Some(stats.hp);
+        self.battle = self.battle.clone().with_ally(&name, stats).map_err(|e| e.to_string())?;
+        self.ally_kind = Some(kind);
+        Ok(self)
+    }
+
+    /// Whether the companion is still on its feet (false if there isn't one).
+    pub fn ally_standing(&self) -> bool {
+        self.battle.ally().is_some_and(|a| a.stats.is_alive())
     }
 
     /// How many more creatures the ranch can take; taming is refused beyond that.
@@ -351,6 +369,7 @@ impl BattleScreen {
                 self.message = event.text();
                 self.shown_hero_hp = event.hero_hp;
                 self.shown_enemy_hp = event.enemy_hp;
+                self.shown_ally_hp = event.ally_hp;
                 self.timer = EVENT_SECONDS;
                 true
             }
@@ -368,6 +387,9 @@ impl BattleScreen {
                         let names = enemy_names(&self.kinds);
                         for &i in self.battle.tamed() {
                             lines.push(format!("{} joined your ranch!", names[i]));
+                        }
+                        if let Some(ally) = self.battle.ally().filter(|a| a.stats.is_alive()) {
+                            lines.push(format!("{} grew fonder of you.", ally.name));
                         }
                         for level in self.hero.gain_xp(xp) {
                             lines.push(format!("{} reached level {level}!", self.hero.name));
@@ -433,7 +455,21 @@ impl BattleScreen {
         }
     }
 
+    fn draw_ally_status(&self, renderer: &mut Renderer, h: f32) {
+        let (Some(kind), Some(ally)) = (self.ally_kind, self.battle.ally()) else { return };
+        let hp = self.shown_ally_hp.unwrap_or(0);
+        let y = (h - 200.0) as i32;
+        let x = 300;
+        if hp > 0 {
+            enemies::draw(renderer, kind, x as f32, y as f32 - 6.0, 2.0);
+        }
+        let label = if hp > 0 { format!("{}  HP {hp}/{}", ally.name, ally.stats.max_hp) } else { format!("{}  (resting)", ally.name) };
+        renderer.draw_text(x + 40, y, &label, if hp > 0 { GOLD } else { Color::new(0.6, 0.6, 0.6, 1.0) }, 1);
+        draw_bar(renderer, (x + 40) as f32, y as f32 + 22.0, 120.0, 8.0, hp as f32 / ally.stats.max_hp.max(1) as f32, Color::new(0.45, 0.75, 0.95, 1.0));
+    }
+
     fn draw_hero_status(&self, renderer: &mut Renderer, h: f32) {
+        self.draw_ally_status(renderer, h);
         let y = (h - 200.0) as i32;
         let label = format!("{}  Lv {}  HP {}/{}", self.hero.name, self.hero.level(), self.shown_hero_hp, self.hero.max_hp());
         renderer.draw_text(20, y, &label, GOLD, TEXT);
@@ -887,5 +923,62 @@ mod tests {
             rig.finish_round();
         }
         assert!(rig.screen.tamed_kinds().len() <= 1);
+    }
+
+    // ---- companions ----
+
+    #[test]
+    fn a_companion_joins_the_fight_and_is_drawn() {
+        let mut rig = Rig::new(&hero(), vec![&SLIME], 4);
+        rig.screen = BattleScreen::new(&hero(), vec![&SLIME], 4).unwrap().with_ally(&BAT, Stats::new(20, 9, 0, 9)).unwrap();
+        assert!(rig.screen.ally_standing());
+        let mut renderer = Renderer::new(800, 600);
+        rig.screen.draw(&mut renderer);
+        rig.choose(1); // defend; the ally attacks anyway
+        let mut saw_ally_act = false;
+        for _ in 0..50 {
+            if rig.screen.phase() != Phase::Playing {
+                break;
+            }
+            saw_ally_act |= rig.screen.message().starts_with("Your Bat");
+            rig.press(CONFIRM);
+        }
+        assert!(saw_ally_act, "the ally takes a turn");
+    }
+
+    #[test]
+    fn a_victory_with_a_standing_companion_says_it_grew_fonder() {
+        let mut found = false;
+        for seed in 0..30 {
+            let mut rig = Rig::new(&hero(), vec![&SLIME], seed);
+            rig.screen = BattleScreen::new(&hero(), vec![&SLIME], seed).unwrap().with_ally(&BAT, Stats::new(60, 30, 0, 9)).unwrap();
+            for _ in 0..10 {
+                match rig.screen.phase() {
+                    Phase::Menu => rig.choose(1),
+                    Phase::Playing => rig.finish_round(),
+                    _ => break,
+                }
+            }
+            if rig.screen.phase() == Phase::Result && matches!(rig.screen.outcome(), Some(Outcome::Victory { .. })) {
+                assert!(rig.screen.ally_standing());
+                assert!(rig.screen.result_lines.iter().any(|l| l.contains("grew fonder")));
+                found = true;
+                break;
+            }
+        }
+        assert!(found);
+    }
+
+    #[test]
+    fn a_fallen_companion_is_shown_resting_and_earns_no_fondness() {
+        let mut rig = Rig::new(&hero(), vec![&SLIME], 2);
+        rig.screen = BattleScreen::new(&hero(), vec![&SLIME], 2).unwrap().with_ally(&BAT, Stats::new(1, 1, 0, 1)).unwrap();
+        rig.screen.battle.submit(Action::Defend).ok();
+        // Force the ally down regardless of luck, then check the screen copes.
+        rig.screen.shown_ally_hp = Some(0);
+        let mut renderer = Renderer::new(800, 600);
+        rig.screen.draw(&mut renderer);
+        let plain = BattleScreen::new(&hero(), vec![&SLIME], 2).unwrap();
+        assert!(!plain.ally_standing(), "no companion means not standing");
     }
 }

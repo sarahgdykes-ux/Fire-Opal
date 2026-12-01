@@ -17,6 +17,8 @@ pub struct Keys {
     pub collect: bool,
     /// Let the selected creature go (press twice to be sure).
     pub release: bool,
+    /// Make the selected creature your companion (or send it back to rest).
+    pub companion: bool,
     pub back: bool,
     pub up: bool,
     pub down: bool,
@@ -77,8 +79,22 @@ impl RanchScreen {
                 }
                 (None, _) => {}
             }
-        } else if keys.confirm || keys.collect || keys.up || keys.down {
+        } else if keys.confirm || keys.collect || keys.companion || keys.up || keys.down {
             self.release_pending = None; // any other action cancels it
+        }
+        if keys.companion {
+            if let Some(i) = selected {
+                let name = name_of(ranch, i);
+                if ranch.companion() == Some(i) {
+                    let _ = ranch.set_companion(species, None);
+                    self.say(format!("{name} will rest at the ranch."), false);
+                } else {
+                    match ranch.set_companion(species, Some(i)) {
+                        Ok(()) => self.say(format!("{name} will fight beside you."), false),
+                        Err(e) => self.say(e.0, true),
+                    }
+                }
+            }
         }
         if keys.confirm {
             if let Some(i) = selected {
@@ -130,7 +146,8 @@ impl RanchScreen {
             let Some(def) = species.get(&c.species) else { continue };
             let selected = self.list.selected() == Some(i);
             let colour = if selected { GOLD } else { Color::WHITE };
-            renderer.draw_text(x + 8, y, &format!("{} {}", if selected { ">" } else { " " }, def.name), colour, TEXT);
+            let tag = if ranch.companion() == Some(i) { "*" } else { "" };
+            renderer.draw_text(x + 8, y, &format!("{} {}{tag}", if selected { ">" } else { " " }, def.name), colour, TEXT);
             let status = if c.fed() { "Fed" } else { "Hungry" };
             renderer.draw_text(x + 150, y + 3, status, if c.fed() { Color::new(0.6, 1.0, 0.6, 1.0) } else { Color::new(1.0, 0.7, 0.5, 1.0) }, 1);
             let bar = Rect::from_min_size(Vec2::new((x + 210) as f32, (y + 3) as f32), Vec2::new(110.0, 10.0));
@@ -143,14 +160,15 @@ impl RanchScreen {
             let goods = items.get(&def.product).map_or(def.product.as_str(), |d| d.name.as_str());
             renderer.draw_text(x + 330, y + 3, &format!("{goods} x{}", c.products()), Color::new(0.8, 0.9, 1.0, 1.0), 1);
             let food = items.get(&def.favorite).map_or(def.favorite.as_str(), |d| d.name.as_str());
-            renderer.draw_text(x + 24, y + 20, &format!("likes {food}   makes {}/day", c.daily_yield()), Color::new(0.65, 0.65, 0.7, 1.0), 1);
+            let fights = c.battle_stats(def).map_or("can't fight".to_string(), |st| format!("fights: HP {} ATK {}", st.max_hp, st.attack));
+            renderer.draw_text(x + 24, y + 20, &format!("likes {food}   makes {}/day   {fights}", c.daily_yield()), Color::new(0.65, 0.65, 0.7, 1.0), 1);
             y += 46;
         }
         if !self.notice.is_empty() {
             let colour = if self.notice_is_error { Color::new(1.0, 0.6, 0.6, 1.0) } else { Color::new(0.6, 1.0, 0.6, 1.0) };
             renderer.draw_text(x, (rect.max.y - 30.0) as i32, &self.notice, colour, 1);
         }
-        renderer.draw_text(x, (rect.max.y - 14.0) as i32, "W/S: choose  E: feed  F: collect  R: release  Esc: leave", Color::new(0.6, 0.6, 0.6, 1.0), 1);
+        renderer.draw_text(x, (rect.max.y - 14.0) as i32, "W/S: choose  E: feed  F: collect  C: companion (*)  R: release  Esc: leave", Color::new(0.6, 0.6, 0.6, 1.0), 1);
     }
 }
 
@@ -191,6 +209,9 @@ mod tests {
         }
         fn release(&mut self) {
             self.press(Keys { release: true, ..Keys::default() });
+        }
+        fn companion(&mut self) {
+            self.press(Keys { companion: true, ..Keys::default() });
         }
         fn down(&mut self) {
             self.press(Keys { down: true, ..Keys::default() });
@@ -274,5 +295,27 @@ mod tests {
         r.screen.draw(&mut renderer, &r.species, &r.items, &r.ranch);
         let lit = (0..600).flat_map(|y| (0..800).map(move |x| (x, y))).filter(|&(x, y)| renderer.framebuffer().get_pixel(x, y) != Some(Color::BLACK)).count();
         assert!(lit > 8000, "lit pixels: {lit}");
+    }
+
+    #[test]
+    fn choosing_and_dismissing_a_companion() {
+        let mut r = rig(&["slime", "bat"]);
+        r.companion();
+        assert_eq!(r.ranch.companion(), Some(0));
+        assert!(r.screen.notice().contains("fight beside you"));
+        r.companion();
+        assert_eq!(r.ranch.companion(), None);
+        assert!(r.screen.notice().contains("rest at the ranch"));
+        r.down();
+        r.companion();
+        assert_eq!(r.ranch.companion(), Some(1), "bats fight too");
+    }
+
+    #[test]
+    fn the_ranch_draws_with_a_companion_marked() {
+        let mut r = rig(&["slime"]);
+        r.companion();
+        let mut renderer = Renderer::new(800, 600);
+        r.screen.draw(&mut renderer, &r.species, &r.items, &r.ranch);
     }
 }

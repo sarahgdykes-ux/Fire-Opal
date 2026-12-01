@@ -8,6 +8,7 @@
 use std::collections::HashSet;
 use std::fmt;
 
+use crate::combat::Stats;
 use crate::inventory::{Inventory, ItemDb};
 use crate::save::{SaveData, SaveError};
 
@@ -19,6 +20,8 @@ pub const MAX_PRODUCTS: u32 = 9;
 pub const FEED_BOND: u32 = 8;
 /// Affection lost when a day passes without a meal.
 pub const NEGLECT_BOND: u32 = 3;
+/// Affection gained when a companion helps win a fight.
+pub const COMPANION_BOND: u32 = 2;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RanchError(pub String);
@@ -46,11 +49,20 @@ pub struct SpeciesDef {
     pub favorite: String,
     /// The item it produces each day when it has been fed.
     pub product: String,
+    /// Battle stats at no affection `(hp, attack, defense, speed)`; `None`
+    /// means it can't fight as a companion.
+    pub fighter: Option<(u32, u32, u32, u32)>,
 }
 
 impl SpeciesDef {
     pub fn new(id: &str, name: &str, tameness: f32, favorite: &str, product: &str) -> Self {
-        Self { id: id.into(), name: name.into(), tameness, favorite: favorite.into(), product: product.into() }
+        Self { id: id.into(), name: name.into(), tameness, favorite: favorite.into(), product: product.into(), fighter: None }
+    }
+
+    /// Lets it fight as a companion, with these stats at no affection.
+    pub fn with_fighter(mut self, hp: u32, attack: u32, defense: u32, speed: u32) -> Self {
+        self.fighter = Some((hp, attack, defense, speed));
+        self
     }
 }
 
@@ -125,6 +137,13 @@ impl Creature {
         self.products
     }
 
+    /// Its stats as a companion: affection makes it tougher and stronger.
+    /// `None` if the species can't fight.
+    pub fn battle_stats(&self, def: &SpeciesDef) -> Option<Stats> {
+        let (hp, attack, defense, speed) = def.fighter?;
+        Some(Stats::new(hp + self.bond / 5, attack + self.bond / 20, defense + self.bond / 40, speed))
+    }
+
     /// How many goods it makes in a day, by how fond it is of you.
     pub fn daily_yield(&self) -> u32 {
         1 + (self.bond >= 40) as u32 + (self.bond >= 80) as u32
@@ -145,11 +164,12 @@ pub struct RanchReport {
 pub struct Ranch {
     capacity: usize,
     creatures: Vec<Creature>,
+    companion: Option<usize>,
 }
 
 impl Ranch {
     pub fn new(capacity: usize) -> Self {
-        Self { capacity, creatures: Vec::new() }
+        Self { capacity, creatures: Vec::new(), companion: None }
     }
 
     pub fn capacity(&self) -> usize {
@@ -189,7 +209,50 @@ impl Ranch {
         if index >= self.creatures.len() {
             return refuse("There is no such creature.");
         }
+        // Keep the companion pointing at the same creature (or none if it was the one let go).
+        self.companion = match self.companion {
+            Some(c) if c == index => None,
+            Some(c) if c > index => Some(c - 1),
+            other => other,
+        };
         Ok(self.creatures.remove(index).species)
+    }
+
+    /// Chooses which creature fights beside the hero (`None` for nobody).
+    /// Only creatures whose species can fight are accepted.
+    pub fn set_companion(&mut self, db: &SpeciesDb, index: Option<usize>) -> Result<(), RanchError> {
+        if let Some(i) = index {
+            let Some(c) = self.creatures.get(i) else {
+                return refuse("There is no such creature.");
+            };
+            let def = db.get(&c.species).ok_or_else(|| RanchError(format!("no such species '{}'", c.species)))?;
+            if def.fighter.is_none() {
+                return refuse(format!("{} can't fight.", def.name));
+            }
+        }
+        self.companion = index;
+        Ok(())
+    }
+
+    /// The companion's index in [`creatures`](Self::creatures), if there is one.
+    pub fn companion(&self) -> Option<usize> {
+        self.companion
+    }
+
+    /// The companion's species and battle stats, if it can fight.
+    pub fn companion_fighter<'a>(&self, db: &'a SpeciesDb) -> Option<(&'a SpeciesDef, Stats)> {
+        let c = self.creatures.get(self.companion?)?;
+        let def = db.get(&c.species)?;
+        Some((def, c.battle_stats(def)?))
+    }
+
+    /// The companion helped win a fight: it grows fonder. Returns whether it did.
+    pub fn companion_won(&mut self) -> bool {
+        let Some(c) = self.companion.and_then(|i| self.creatures.get_mut(i)) else {
+            return false;
+        };
+        c.bond = (c.bond + COMPANION_BOND).min(MAX_BOND);
+        true
     }
 
     /// Feeds creature `index` its favourite food from the bag. One meal a day.
@@ -254,6 +317,9 @@ impl Ranch {
     /// Writes `ranch.count` and `ranch.<i>.species/bond/fed/products`.
     pub fn save_into(&self, data: &mut SaveData) -> Result<(), SaveError> {
         data.set("ranch.count", self.creatures.len())?;
+        if let Some(c) = self.companion {
+            data.set("ranch.companion", c)?;
+        }
         for (i, c) in self.creatures.iter().enumerate() {
             data.set(&format!("ranch.{i}.species"), &c.species)?;
             data.set(&format!("ranch.{i}.bond"), c.bond)?;
@@ -287,6 +353,14 @@ impl Ranch {
             let fed = data.require_bool(&format!("ranch.{i}.fed"))?;
             ranch.creatures.push(Creature { species, bond, fed, products });
         }
+        if data.get("ranch.companion").is_some() {
+            let c = data.require_u32("ranch.companion")? as usize;
+            let def = ranch.creatures.get(c).and_then(|cr| db.get(&cr.species));
+            if def.map_or(true, |d| d.fighter.is_none()) {
+                return Err(SaveError(format!("'ranch.companion' of {c} is not a creature that can fight")));
+            }
+            ranch.companion = Some(c);
+        }
         Ok(ranch)
     }
 }
@@ -310,7 +384,7 @@ mod tests {
         SpeciesDb::new(
             items,
             vec![
-                SpeciesDef::new("slime", "Slime", 0.7, "apple", "jelly"),
+                SpeciesDef::new("slime", "Slime", 0.7, "apple", "jelly").with_fighter(10, 4, 0, 3),
                 SpeciesDef::new("bat", "Bat", 0.4, "turnip", "down"),
             ],
         )
@@ -466,5 +540,86 @@ mod tests {
         }
         // Older saves have no ranch at all.
         assert!(Ranch::load_from(&SaveData::new(), &db, 2).unwrap().is_empty());
+    }
+
+    // ---- companions ----
+
+    #[test]
+    fn only_fighting_species_can_be_companions() {
+        let (_, db, mut ranch, _) = setup();
+        ranch.add(&db, "slime").unwrap();
+        ranch.add(&db, "bat").unwrap();
+        ranch.set_companion(&db, Some(0)).unwrap();
+        assert_eq!(ranch.companion(), Some(0));
+        assert_eq!(ranch.set_companion(&db, Some(1)).unwrap_err().0, "Bat can't fight.");
+        assert!(ranch.set_companion(&db, Some(9)).is_err());
+        assert_eq!(ranch.companion(), Some(0), "a refused choice changes nothing");
+        ranch.set_companion(&db, None).unwrap();
+        assert_eq!(ranch.companion(), None);
+    }
+
+    #[test]
+    fn affection_makes_a_companion_stronger() {
+        let (_, db, mut ranch, _) = setup();
+        ranch.add(&db, "slime").unwrap();
+        ranch.set_companion(&db, Some(0)).unwrap();
+        let (def, fresh) = ranch.companion_fighter(&db).unwrap();
+        assert_eq!(def.id, "slime");
+        assert_eq!((fresh.max_hp, fresh.attack, fresh.defense, fresh.speed), (10, 4, 0, 3));
+        ranch.creatures[0].bond = MAX_BOND;
+        let (_, devoted) = ranch.companion_fighter(&db).unwrap();
+        assert_eq!((devoted.max_hp, devoted.attack, devoted.defense), (30, 9, 2));
+        assert_eq!(devoted.hp, devoted.max_hp, "starts every fight healthy");
+        assert_eq!(devoted.speed, fresh.speed);
+    }
+
+    #[test]
+    fn winning_together_builds_affection_up_to_the_cap() {
+        let (_, db, mut ranch, _) = setup();
+        assert!(!ranch.companion_won(), "no companion, nothing happens");
+        ranch.add(&db, "slime").unwrap();
+        ranch.set_companion(&db, Some(0)).unwrap();
+        assert!(ranch.companion_won());
+        assert_eq!(ranch.creatures()[0].bond(), COMPANION_BOND);
+        ranch.creatures[0].bond = MAX_BOND - 1;
+        ranch.companion_won();
+        assert_eq!(ranch.creatures()[0].bond(), MAX_BOND);
+    }
+
+    #[test]
+    fn releasing_keeps_the_companion_pointing_at_the_right_creature() {
+        let (_, db, _, _) = setup();
+        let mut ranch = Ranch::new(4);
+        for sp in ["bat", "slime", "slime"] {
+            ranch.add(&db, sp).unwrap();
+        }
+        ranch.set_companion(&db, Some(2)).unwrap();
+        ranch.release(0).unwrap();
+        assert_eq!(ranch.companion(), Some(1), "shifted down with the list");
+        ranch.release(0).unwrap();
+        assert_eq!(ranch.companion(), Some(0));
+        ranch.release(0).unwrap();
+        assert_eq!(ranch.companion(), None, "letting the companion go clears it");
+    }
+
+    #[test]
+    fn the_companion_is_saved_and_checked() {
+        let (_, db, mut ranch, _) = setup();
+        ranch.add(&db, "bat").unwrap();
+        ranch.add(&db, "slime").unwrap();
+        ranch.set_companion(&db, Some(1)).unwrap();
+        let mut data = SaveData::new();
+        ranch.save_into(&mut data).unwrap();
+        assert_eq!(Ranch::load_from(&data, &db, 2).unwrap(), ranch);
+        for bad in ["0", "5", "x"] {
+            let mut d = data.clone();
+            d.set("ranch.companion", bad).unwrap();
+            assert!(Ranch::load_from(&d, &db, 2).is_err(), "companion {bad}");
+        }
+        // Saves without a companion line have none.
+        ranch.set_companion(&db, None).unwrap();
+        let mut plain = SaveData::new();
+        ranch.save_into(&mut plain).unwrap();
+        assert_eq!(Ranch::load_from(&plain, &db, 2).unwrap().companion(), None);
     }
 }
