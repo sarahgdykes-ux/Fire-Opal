@@ -55,6 +55,44 @@ pub struct Fighter {
     pub defending: bool,
 }
 
+/// What a companion's special move does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AbilityKind {
+    /// Restores up to `amount` of the hero's HP (only used once the hero is hurt).
+    Heal { amount: u32 },
+    /// One enemy takes a hit of `percent`% of the ally's attack, and it can't miss.
+    Strike { percent: u32 },
+    /// Every living enemy takes a hit of `percent`% of the ally's attack.
+    Sweep { percent: u32 },
+}
+
+/// A companion's special move, used instead of a plain attack when it is ready.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Ability {
+    pub name: String,
+    pub kind: AbilityKind,
+    /// Used at most once every `cooldown` of the ally's turns.
+    pub cooldown: u32,
+}
+
+impl Ability {
+    pub fn new(name: &str, kind: AbilityKind, cooldown: u32) -> Result<Ability, CombatError> {
+        let bad = |what: &str| Err(CombatError(format!("ability '{name}': {what}")));
+        if name.trim().is_empty() {
+            return Err(CombatError("an ability needs a name".into()));
+        }
+        if cooldown == 0 {
+            return bad("the cooldown must be at least 1");
+        }
+        match kind {
+            AbilityKind::Heal { amount: 0 } => return bad("a heal must restore at least 1 HP"),
+            AbilityKind::Strike { percent: 0 } | AbilityKind::Sweep { percent: 0 } => return bad("the damage percent must be at least 1"),
+            _ => {}
+        }
+        Ok(Ability { name: name.to_string(), kind, cooldown })
+    }
+}
+
 /// What the hero does on their turn.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Action {
@@ -81,6 +119,10 @@ pub enum EventKind {
     Miss { attacker: String, target: String },
     Defend { name: String },
     Heal { name: String, amount: u32, label: String },
+    /// A companion starts a special move.
+    Ability { name: String, ability: String },
+    /// Someone recovers HP from a special move.
+    Healed { name: String, amount: u32 },
     Tamed { name: String },
     TameFailed { name: String },
     RunFailed { name: String },
@@ -112,6 +154,8 @@ impl Event {
             EventKind::Miss { attacker, target } => format!("{attacker} misses {target}."),
             EventKind::Defend { name } => format!("{name} braces for impact."),
             EventKind::Heal { name, amount, label } => format!("{name} uses {label} and recovers {amount} HP."),
+            EventKind::Ability { name, ability } => format!("{name} uses {ability}!"),
+            EventKind::Healed { name, amount } => format!("{name} recovers {amount} HP."),
             EventKind::Tamed { name } => format!("{name} calms down and decides to trust you!"),
             EventKind::TameFailed { name } => format!("{name} wasn't convinced."),
             EventKind::RunFailed { name } => format!("{name} couldn't get away!"),
@@ -174,6 +218,9 @@ pub fn roll_damage(rng: &mut Rng, attack: u32, defense: u32, defending: bool) ->
 pub struct Battle {
     hero: Fighter,
     ally: Option<Fighter>,
+    ability: Option<Ability>,
+    /// Ally turns left before the ability is ready again (0 = ready).
+    ability_wait: u32,
     enemies: Vec<Fighter>,
     xp: Vec<u32>,
     tamed: Vec<usize>,
@@ -206,6 +253,8 @@ impl Battle {
         Ok(Battle {
             hero: Fighter { name: hero_name.to_string(), stats: hero, defending: false },
             ally: None,
+            ability: None,
+            ability_wait: 0,
             enemies: enemies
                 .into_iter()
                 .map(|(name, stats, _)| Fighter { name, stats, defending: false })
@@ -225,6 +274,16 @@ impl Battle {
             return Err(CombatError("the ally must start the battle alive".into()));
         }
         self.ally = Some(Fighter { name: name.to_string(), stats, defending: false });
+        Ok(self)
+    }
+
+    /// Gives the ally a special move (it starts ready). Needs an ally.
+    pub fn with_ability(mut self, ability: Ability) -> Result<Battle, CombatError> {
+        if self.ally.is_none() {
+            return Err(CombatError("only an ally can have an ability".into()));
+        }
+        self.ability = Some(ability);
+        self.ability_wait = 0;
         Ok(self)
     }
 
@@ -300,7 +359,7 @@ impl Battle {
                 Actor::Hero => self.hero_acts(&action, &mut events),
                 Actor::Ally => {
                     if self.ally.as_ref().is_some_and(|a| a.stats.is_alive()) {
-                        self.ally_attacks(&mut events);
+                        self.ally_acts(&mut events);
                     }
                 }
                 Actor::Enemy(i) => {
@@ -368,6 +427,64 @@ impl Battle {
                     events.push(self.event(EventKind::Fled { name }));
                 } else {
                     events.push(self.event(EventKind::RunFailed { name }));
+                }
+            }
+        }
+    }
+
+    /// The ally's turn: its special move if it is ready and worth using,
+    /// otherwise a plain attack.
+    fn ally_acts(&mut self, events: &mut Vec<Event>) {
+        let Some(ability) = self.ability.clone() else {
+            return self.ally_attacks(events);
+        };
+        if self.ability_wait > 0 {
+            self.ability_wait -= 1;
+            return self.ally_attacks(events);
+        }
+        let hero_hurt = self.hero.stats.hp * 100 <= self.hero.stats.max_hp * 60;
+        if matches!(ability.kind, AbilityKind::Heal { .. }) && !hero_hurt {
+            return self.ally_attacks(events); // keep the heal for when it matters
+        }
+        self.ability_wait = ability.cooldown - 1;
+        let user = self.ally.as_ref().expect("checked").name.clone();
+        events.push(self.event(EventKind::Ability { name: user.clone(), ability: ability.name.clone() }));
+        let attack = self.ally.as_ref().expect("checked").stats.attack;
+        match ability.kind {
+            AbilityKind::Heal { amount } => {
+                let restored = self.hero.stats.heal(amount);
+                let name = self.hero.name.clone();
+                events.push(self.event(EventKind::Healed { name, amount: restored }));
+            }
+            AbilityKind::Strike { percent } => {
+                let living = self.living_enemies();
+                let target = living[self.rng.range(0, living.len() as u32 - 1) as usize];
+                self.ability_hit(&user, target, attack * percent / 100, true, events);
+            }
+            AbilityKind::Sweep { percent } => {
+                for target in self.living_enemies() {
+                    self.ability_hit(&user, target, attack * percent / 100, false, events);
+                }
+            }
+        }
+    }
+
+    /// One hit from a special move. `sure` hits never miss.
+    fn ability_hit(&mut self, user: &str, target: usize, attack: u32, sure: bool, events: &mut Vec<Event>) {
+        let attack = attack.max(1);
+        let victim = self.enemies[target].name.clone();
+        let (defense, defending) = (self.enemies[target].stats.defense, self.enemies[target].defending);
+        let rolled = match roll_damage(&mut self.rng, attack, defense, defending) {
+            None if sure => Some(((attack as f32 - defense as f32 * 0.5).round().max(1.0) as u32, false)),
+            other => other,
+        };
+        match rolled {
+            None => events.push(self.event(EventKind::Miss { attacker: user.to_string(), target: victim })),
+            Some((damage, crit)) => {
+                let damage = self.enemies[target].stats.take_damage(damage);
+                events.push(self.event(EventKind::Attack { attacker: user.to_string(), target: victim.clone(), damage, crit }));
+                if !self.enemies[target].stats.is_alive() {
+                    events.push(self.event(EventKind::Fell { name: victim }));
                 }
             }
         }
@@ -953,5 +1070,155 @@ mod tests {
         };
         assert_eq!(run(11), run(11));
         assert!(run(11).iter().all(|l| !l.contains("Pal")));
+    }
+
+    fn with_ability(b: Battle, ability: Ability) -> Battle {
+        b.with_ability(ability).unwrap()
+    }
+
+    fn ability(kind: AbilityKind, cooldown: u32) -> Ability {
+        Ability::new("Special", kind, cooldown).unwrap()
+    }
+
+    #[test]
+    fn abilities_are_checked_and_need_an_ally() {
+        assert!(Ability::new("", AbilityKind::Heal { amount: 1 }, 1).is_err());
+        assert!(Ability::new("X", AbilityKind::Heal { amount: 0 }, 1).is_err());
+        assert!(Ability::new("X", AbilityKind::Strike { percent: 0 }, 1).is_err());
+        assert!(Ability::new("X", AbilityKind::Sweep { percent: 100 }, 0).is_err());
+        let lone = battle(hero(60, 4, 0, 5), vec![enemy("Slime", 30, 0, 0, 1, 1)], 1);
+        assert!(lone.with_ability(ability(AbilityKind::Heal { amount: 5 }, 1)).is_err());
+    }
+
+    #[test]
+    fn a_heal_waits_until_the_hero_is_hurt_then_helps_and_cools_down() {
+        // A tough enemy that never misses much and a hero who only defends.
+        let mut healed = 0;
+        for seed in 0..20 {
+            let mut b = with_ability(
+                ally_battle(vec![enemy("Brute", 500, 9, 0, 1, 1)], Stats::new(500, 1, 0, 9), seed),
+                ability(AbilityKind::Heal { amount: 10 }, 3),
+            );
+            let mut healthy_rounds_used = false;
+            let mut last_used: Option<usize> = None;
+            for round in 0..12 {
+                if b.outcome().is_some() {
+                    break;
+                }
+                let hero_before = b.hero().stats.hp;
+                let events = b.submit(Action::Defend).unwrap();
+                let used = events.iter().any(|e| matches!(e.kind, EventKind::Ability { .. }));
+                if used {
+                    if hero_before * 100 > 60 * b.hero().stats.max_hp {
+                        healthy_rounds_used = true;
+                    }
+                    if let Some(prev) = last_used {
+                        assert!(round - prev >= 3, "seed {seed}: used on rounds {prev} and {round} with a cooldown of 3");
+                    }
+                    last_used = Some(round);
+                    assert!(events.iter().any(|e| matches!(e.kind, EventKind::Healed { .. })));
+                    healed += 1;
+                }
+            }
+            assert!(!healthy_rounds_used, "seed {seed}: healed a healthy hero");
+        }
+        assert!(healed > 0, "the heal was never used");
+    }
+
+    #[test]
+    fn a_heal_never_overheals_and_reports_what_was_restored() {
+        let mut b = with_ability(
+            ally_battle(vec![enemy("Brute", 500, 1, 0, 1, 1)], Stats::new(500, 1, 0, 9), 5),
+            ability(AbilityKind::Heal { amount: 1000 }, 1),
+        );
+        b.hero.stats.hp = 10; // 10 of 60
+        let events = b.submit(Action::Defend).unwrap();
+        let healed: Vec<u32> = events.iter().filter_map(|e| if let EventKind::Healed { amount, .. } = e.kind { Some(amount) } else { None }).collect();
+        assert_eq!(healed.len(), 1);
+        assert!(b.hero().stats.hp <= 60, "{}", b.hero().stats.hp);
+        assert!(healed[0] > 0 && healed[0] <= 50, "{healed:?}");
+        let text = events.iter().find(|e| matches!(e.kind, EventKind::Ability { .. })).unwrap().text();
+        assert_eq!(text, "Pal uses Special!");
+    }
+
+    #[test]
+    fn a_strike_never_misses_hits_one_enemy_hard_and_waits_its_turn() {
+        for seed in 0..40 {
+            let mut b = with_ability(
+                ally_battle(vec![enemy("A", 900, 0, 0, 1, 1), enemy("B", 900, 0, 0, 1, 1)], Stats::new(50, 10, 0, 9), seed),
+                ability(AbilityKind::Strike { percent: 300 }, 2),
+            );
+            let events = b.submit(Action::Defend).unwrap();
+            let pos = events.iter().position(|e| matches!(e.kind, EventKind::Ability { .. })).expect("ready at the start");
+            match &events[pos + 1].kind {
+                EventKind::Attack { attacker, damage, .. } => {
+                    assert_eq!(attacker, "Pal");
+                    assert!(*damage >= 25, "seed {seed}: a 300% strike of 10 attack did only {damage}");
+                }
+                other => panic!("seed {seed}: a strike must not miss, got {other:?}"),
+            }
+            // Next round the ability is cooling down: plain attacks only.
+            let events = b.submit(Action::Defend).unwrap();
+            assert!(!events.iter().any(|e| matches!(e.kind, EventKind::Ability { .. })), "seed {seed}");
+            let events = b.submit(Action::Defend).unwrap();
+            assert!(events.iter().any(|e| matches!(e.kind, EventKind::Ability { .. })), "seed {seed}: ready again after 2 turns");
+        }
+    }
+
+    #[test]
+    fn a_sweep_hits_every_living_enemy() {
+        let mut b = with_ability(
+            ally_battle(
+                vec![enemy("A", 900, 0, 0, 1, 1), enemy("B", 900, 0, 0, 1, 1), enemy("C", 900, 0, 0, 1, 1)],
+                Stats::new(50, 20, 0, 9),
+                3,
+            ),
+            ability(AbilityKind::Sweep { percent: 50 }, 5),
+        );
+        let events = b.submit(Action::Defend).unwrap();
+        let by_pal = events
+            .iter()
+            .filter(|e| matches!(&e.kind, EventKind::Attack { attacker, .. } | EventKind::Miss { attacker, .. } if attacker == "Pal"))
+            .count();
+        assert_eq!(by_pal, 3, "one hit (or miss) for each of the three enemies");
+        assert!(events.iter().any(|e| matches!(e.kind, EventKind::Ability { .. })));
+    }
+
+    #[test]
+    fn a_sweep_can_win_the_battle_and_a_fallen_ally_uses_nothing() {
+        let mut b = with_ability(
+            ally_battle(vec![enemy("A", 3, 0, 0, 1, 7), enemy("B", 3, 0, 0, 1, 5)], Stats::new(50, 40, 0, 9), 9),
+            ability(AbilityKind::Sweep { percent: 100 }, 1),
+        );
+        b.submit(Action::Defend).unwrap();
+        assert!(matches!(b.outcome(), Some(Outcome::Victory { xp: 12 })), "{:?}", b.outcome());
+
+        let mut b = with_ability(
+            ally_battle(vec![enemy("Brute", 500, 40, 0, 1, 1)], Stats::new(1, 1, 0, 1), 3),
+            ability(AbilityKind::Strike { percent: 200 }, 1),
+        );
+        for _ in 0..10 {
+            if b.outcome().is_some() || b.ally().unwrap().stats.hp == 0 {
+                break;
+            }
+            b.submit(Action::Defend).unwrap();
+        }
+        assert_eq!(b.ally().unwrap().stats.hp, 0);
+        if b.outcome().is_none() {
+            let events = b.submit(Action::Defend).unwrap();
+            assert!(!events.iter().any(|e| matches!(e.kind, EventKind::Ability { .. })), "a fallen ally sits out");
+        }
+    }
+
+    #[test]
+    fn the_same_seed_plays_the_same_with_abilities() {
+        let play = || {
+            let mut b = with_ability(
+                ally_battle(vec![enemy("A", 60, 3, 0, 1, 1), enemy("B", 60, 3, 0, 1, 1)], Stats::new(40, 6, 0, 4), 77),
+                ability(AbilityKind::Sweep { percent: 70 }, 2),
+            );
+            (0..6).flat_map(|_| if b.outcome().is_none() { b.submit(Action::Defend).unwrap() } else { vec![] }).collect::<Vec<_>>()
+        };
+        assert_eq!(play(), play());
     }
 }

@@ -148,6 +148,12 @@ impl BattleScreen {
         Ok(self)
     }
 
+    /// Gives the companion a special move (call after [`with_ally`](Self::with_ally)).
+    pub fn with_ability(mut self, ability: engine_rpg::Ability) -> Result<Self, String> {
+        self.battle = self.battle.clone().with_ability(ability).map_err(|e| e.to_string())?;
+        Ok(self)
+    }
+
     /// Whether the companion is still on its feet (false if there isn't one).
     pub fn ally_standing(&self) -> bool {
         self.battle.ally().is_some_and(|a| a.stats.is_alive())

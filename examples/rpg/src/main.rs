@@ -1415,6 +1415,12 @@ impl RpgGame {
                             Ok(with) => with,
                             Err(e) => return eprintln!("the companion could not join: {e}"),
                         };
+                        if let Some(ability) = &def.ability {
+                            screen = match screen.with_ability(ability.clone()) {
+                                Ok(with) => with,
+                                Err(e) => return eprintln!("the companion's ability could not be used: {e}"),
+                            };
+                        }
                     }
                 }
                 self.battle = Some(screen);
@@ -3291,6 +3297,16 @@ mod tests {
         game.follower = Vec2::new(-999.0, -999.0);
         game.enter("cabin", "door").unwrap();
         assert!((game.follower - game.pos).length() < FOLLOW_GAP * 2.0);
+    }
+
+    #[test]
+    fn a_companion_with_a_special_move_still_joins_the_battle() {
+        for species in ["slime", "bat"] {
+            let mut game = with_companion(species);
+            assert!(game.species.get(species).unwrap().ability.is_some());
+            game.start_battle(0);
+            assert!(game.battle.as_ref().unwrap().ally_standing(), "{species} joins with its ability");
+        }
     }
 
     #[test]

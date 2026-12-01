@@ -27,6 +27,7 @@ use std::fmt;
 use engine_tiled::json::{self, Value};
 
 use crate::calendar::{Season, Weekday};
+use crate::combat::{Ability, AbilityKind};
 use crate::farm::{CropDb, CropDef};
 use crate::inventory::{ItemDb, ItemDef};
 use crate::shop::{Hours, Listing, Shop};
@@ -231,7 +232,7 @@ pub fn parse_species(text: &str, items: &ItemDb) -> Result<SpeciesDb> {
     let mut species = Vec::new();
     for (i, v) in root_list(file, &root, "species")?.iter().enumerate() {
         let place = format!("{file}, species {}", i + 1);
-        let o = Obj::new(v, place.clone(), &["id", "name", "tameness", "favorite", "product", "fighter"])?;
+        let o = Obj::new(v, place.clone(), &["id", "name", "tameness", "favorite", "product", "fighter", "ability"])?;
         let id = o.str("id")?;
         let o = Obj { value: o.value, place: format!("{place} '{id}'") };
         let mut def = SpeciesDef::new(&id, &o.str("name")?, o.f32("tameness")?, &o.str("favorite")?, &o.str("product")?);
@@ -243,9 +244,34 @@ pub fn parse_species(text: &str, items: &ItemDb) -> Result<SpeciesDb> {
             }
             def = def.with_fighter(hp, fo.u32("attack", None)?, fo.u32("defense", None)?, fo.u32("speed", None)?);
         }
+        if let Some(a) = v.get("ability") {
+            def = def.with_ability(parse_ability(&o, a)?);
+        }
         species.push(def);
     }
     SpeciesDb::new(items, species).map_err(|e| ContentError(format!("{file}: {e}")))
+}
+
+/// `{ "name": "Soothe", "kind": "heal", "amount": 8, "cooldown": 3 }`; `strike`
+/// and `sweep` take a `percent` of the companion's attack instead of an `amount`.
+fn parse_ability(o: &Obj, value: &Value) -> Result<Ability> {
+    let place = format!("{}, ability", o.place);
+    let a = Obj::new(value, place.clone(), &["name", "kind", "amount", "percent", "cooldown"])?;
+    let kind = a.str("kind")?;
+    let (wants, other) = if kind == "heal" { ("amount", "percent") } else { ("percent", "amount") };
+    if !matches!(kind.as_str(), "heal" | "strike" | "sweep") {
+        return fail(format!("{place}: '{kind}' is not an ability kind (heal, strike, sweep)"));
+    }
+    if a.value.get(other).is_some() {
+        return fail(format!("{place}: a {kind} uses '{wants}', not '{other}'"));
+    }
+    let n = a.u32(wants, None)?;
+    let kind = match kind.as_str() {
+        "heal" => AbilityKind::Heal { amount: n },
+        "strike" => AbilityKind::Strike { percent: n },
+        _ => AbilityKind::Sweep { percent: n },
+    };
+    Ability::new(&a.str("name")?, kind, a.u32("cooldown", None)?).map_err(|e| ContentError(format!("{place}: {e}")))
 }
 
 /// A kind of enemy as written in the data file.
@@ -525,6 +551,33 @@ mod tests {
         assert!(err(parse_species(&SPECIES.replace("\"speed\":3", "\"spede\":3"), &items)).contains("unknown field 'spede'"));
         assert!(err(parse_species(&SPECIES.replace("\"tameness\":0.7,", ""), &items)).contains("missing 'tameness'"));
         assert!(err(parse_species(&SPECIES.replace("0.7", "\"high\""), &items)).contains("'tameness' must be a number"));
+    }
+
+    #[test]
+    fn companion_abilities_are_read_and_checked() {
+        let items = items();
+        let with = |ability: &str| SPECIES.replace("\"speed\":3}}", &format!("\"speed\":3}},\"ability\":{ability}}}"));
+        let ok = |ability: &str| parse_species(&with(ability), &items).unwrap().get("slime").unwrap().ability.clone().unwrap();
+        let heal = ok(r#"{"name":"Soothe","kind":"heal","amount":8,"cooldown":3}"#);
+        assert_eq!((heal.name.as_str(), heal.kind, heal.cooldown), ("Soothe", AbilityKind::Heal { amount: 8 }, 3));
+        assert_eq!(ok(r#"{"name":"Dive","kind":"strike","percent":200,"cooldown":2}"#).kind, AbilityKind::Strike { percent: 200 });
+        assert_eq!(ok(r#"{"name":"Cloud","kind":"sweep","percent":60,"cooldown":4}"#).kind, AbilityKind::Sweep { percent: 60 });
+        assert!(parse_species(SPECIES, &items).unwrap().get("slime").unwrap().ability.is_none(), "abilities are optional");
+
+        let e = |ability: &str| err(parse_species(&with(ability), &items));
+        assert!(e(r#"{"name":"X","kind":"fireball","percent":9,"cooldown":3}"#).contains("not an ability kind"));
+        assert!(e(r#"{"name":"X","kind":"heal","percent":9,"cooldown":3}"#).contains("a heal uses 'amount', not 'percent'"));
+        assert!(e(r#"{"name":"X","kind":"strike","amount":9,"cooldown":3}"#).contains("a strike uses 'percent', not 'amount'"));
+        assert!(e(r#"{"name":"X","kind":"heal","cooldown":3}"#).contains("missing 'amount'"));
+        assert!(e(r#"{"name":"X","kind":"heal","amount":5}"#).contains("missing 'cooldown'"));
+        assert!(e(r#"{"kind":"heal","amount":5,"cooldown":2}"#).contains("missing 'name'"));
+        assert!(e(r#"{"name":"X","kind":"heal","amount":5,"cooldown":0}"#).contains("cooldown must be at least 1"));
+        assert!(e(r#"{"name":"X","kind":"heal","amount":0,"cooldown":2}"#).contains("at least 1 HP"));
+        assert!(e(r#"{"name":"X","kind":"sweep","percent":0,"cooldown":2}"#).contains("percent must be at least 1"));
+        assert!(e(r#"{"name":"X","kind":"heal","amount":5,"cooldown":2,"power":1}"#).contains("unknown field 'power'"));
+        // The rock can't fight, so it can't have a special move.
+        let rock = SPECIES.replace("\"product\":\"jelly\"}\n", "\"product\":\"jelly\",\"ability\":{\"name\":\"X\",\"kind\":\"heal\",\"amount\":5,\"cooldown\":2}}\n");
+        assert!(err(parse_species(&rock, &items)).contains("has an ability but cannot fight"));
     }
 
     const SHOPS: &str = r#"{"shops":[

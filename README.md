@@ -241,6 +241,23 @@ ranch.companion_won();                                      // after a win toget
 
 A companion attacks a random enemy every round on its own, and enemies go for it about a third of the time. If it falls it simply rests for the rest of that fight; nothing is lost, and it is back at full health next time. Affection makes it tougher: every 5 points adds 1 HP, every 20 adds 1 attack and every 40 adds 1 defense. Only the hero falling is a defeat, and a fight with no companion plays exactly as before.
 
+#### Special moves
+
+A species can have a special move its companion uses in battle instead of a plain attack, whenever it is ready:
+
+```json
+"ability": { "name": "Soothe", "kind": "heal", "amount": 10, "cooldown": 3 }
+"ability": { "name": "Dive Bomb", "kind": "strike", "percent": 200, "cooldown": 3 }
+"ability": { "name": "Spore Cloud", "kind": "sweep", "percent": 60, "cooldown": 4 }
+```
+
+- `heal` restores the hero's HP, but only once the hero is at 60% health or less (otherwise the companion attacks and keeps it ready).
+- `strike` hits one random enemy for `percent`% of the companion's attack and cannot miss.
+- `sweep` hits every living enemy for `percent`% of the companion's attack.
+- `cooldown` is how many of the companion's turns must pass between uses (1 means every turn). Moves are ready at the start of each battle.
+
+The slime heals, the bat and fox strike, and the shroomling sweeps. In code: `Ability::new(name, AbilityKind::Heal { amount: 10 }, 3)?`, `SpeciesDef::with_ability(..)`, `Battle::with_ability(..)`. An ability needs a species that can fight.
+
 In `examples/rpg` open the ranch (face the barn, **E**) and press **C** on a slime or bat to make it your companion (marked `*`); **C** again sends it home. It trails behind you in the world, joins every battle, and grows fonder when it is still standing at the end of a win. The companion is saved with the ranch.
 
 ### Data-driven content

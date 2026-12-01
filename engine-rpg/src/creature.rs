@@ -8,7 +8,7 @@
 use std::collections::HashSet;
 use std::fmt;
 
-use crate::combat::Stats;
+use crate::combat::{Ability, Stats};
 use crate::inventory::{Inventory, ItemDb};
 use crate::save::{SaveData, SaveError};
 
@@ -52,11 +52,19 @@ pub struct SpeciesDef {
     /// Battle stats at no affection `(hp, attack, defense, speed)`; `None`
     /// means it can't fight as a companion.
     pub fighter: Option<(u32, u32, u32, u32)>,
+    /// The special move it uses in battle as a companion, if it has one.
+    pub ability: Option<Ability>,
 }
 
 impl SpeciesDef {
     pub fn new(id: &str, name: &str, tameness: f32, favorite: &str, product: &str) -> Self {
-        Self { id: id.into(), name: name.into(), tameness, favorite: favorite.into(), product: product.into(), fighter: None }
+        Self { id: id.into(), name: name.into(), tameness, favorite: favorite.into(), product: product.into(), fighter: None, ability: None }
+    }
+
+    /// Gives it a special move to use in battle as a companion.
+    pub fn with_ability(mut self, ability: Ability) -> Self {
+        self.ability = Some(ability);
+        self
     }
 
     /// Lets it fight as a companion, with these stats at no affection.
@@ -83,6 +91,9 @@ impl SpeciesDb {
             }
             if !(0.0..=1.0).contains(&s.tameness) {
                 return refuse(format!("species '{}' has a tameness outside 0 to 1", s.id));
+            }
+            if s.ability.is_some() && s.fighter.is_none() {
+                return refuse(format!("species '{}' has an ability but cannot fight", s.id));
             }
             for item in [&s.favorite, &s.product] {
                 if items.get(item).is_none() {

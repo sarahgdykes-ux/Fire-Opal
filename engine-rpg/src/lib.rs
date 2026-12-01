@@ -27,7 +27,7 @@ pub mod text;
 pub mod ysort;
 
 pub use calendar::{clock_label, Calendar, Season, Weekday};
-pub use combat::{roll_damage, Action, Battle, CombatError, Event, EventKind, Fighter, Outcome, Stats};
+pub use combat::{roll_damage, Ability, AbilityKind, Action, Battle, CombatError, Event, EventKind, Fighter, Outcome, Stats};
 pub use dialogue::{Choice, Conversation, DialogueError, Node, Script};
 pub use direction::Direction;
 pub use farm::{Crop, CropDb, CropDef, DayReport, Farm, FarmError, Plot};
