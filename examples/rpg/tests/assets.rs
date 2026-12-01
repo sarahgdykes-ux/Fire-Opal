@@ -126,3 +126,29 @@ fn npcs_stand_on_open_ground_clear_of_spawns_and_have_something_to_say() {
     }
     assert_eq!(found, 2, "the Elder and the Hermit");
 }
+
+#[test]
+fn pickups_lie_on_open_ground_with_unique_valid_names() {
+    let mut found = 0;
+    for (name, _) in MAPS {
+        let (tiled, objects) = load(name);
+        let mut names = std::collections::HashSet::new();
+        for pickup in objects.props_of("pickup") {
+            found += 1;
+            let label = &pickup.name;
+            assert!(
+                !label.is_empty() && label.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || c == '-'),
+                "{name}: pickup name '{label}' must be lowercase letters, digits, '_' or '-'"
+            );
+            assert!(names.insert(label.clone()), "{name}: two pickups are named '{label}'");
+            let rect = Rect::from_center(pickup.pos, Vec2::new(24.0, 24.0));
+            assert!(!overlaps_solid(&tiled, rect), "{name}: pickup '{label}' is in a wall");
+            assert!(pickup.properties.get_str("item").is_some(), "{name}: '{label}' needs an 'item'");
+            assert!(pickup.properties.get_f64("qty").map_or(true, |q| q >= 1.0 && q.fract() == 0.0), "{name}: '{label}' has a bad qty");
+            for spawn in &objects.spawns {
+                assert!(!rect.intersects(body_rect(spawn.pos)), "{name}: '{label}' lies on spawn '{}'", spawn.name);
+            }
+        }
+    }
+    assert_eq!(found, 5);
+}

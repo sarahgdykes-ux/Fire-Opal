@@ -14,7 +14,7 @@ The engine is built with a modular crate structure:
 - **engine-input**: Keyboard, mouse, and input mapping system
 - **engine-audio**: Sound loading and playback using rodio (temporarily disabled due to build issues)
 - **engine-tiled**: Reads maps saved from the [Tiled](https://www.mapeditor.org/) editor as JSON (no dependencies): tile layers, object layers, custom properties, `solid` tiles
-- **engine-rpg**: Top-down RPG building blocks: four-way `Direction`, `TopDownMover` (input to velocity, facing, idle/walk clip names), `y_sort`, `MapObjects` (spawn points, warps and props from a Tiled map), `wrap_text`, branching `Script`/`Conversation` dialogue with a typewriter effect, and `find_interaction` (talk to what's in front of you)
+- **engine-rpg**: Top-down RPG building blocks: four-way `Direction`, `TopDownMover` (input to velocity, facing, idle/walk clip names), `y_sort`, `MapObjects` (spawn points, warps and props from a Tiled map), `wrap_text`, branching `Script`/`Conversation` dialogue with a typewriter effect, `find_interaction` (talk to what's in front of you), `ItemDb`/`Inventory` (stacking items with a fixed number of slots), `ListMenu` (cursor and scrolling for menus) and `SaveData` (readable `key=value` save files)
 - **engine-ui**: UI elements (buttons, labels, panels) with layout and interaction
 - **engine**: Main engine loop with winit window integration
 
@@ -113,6 +113,25 @@ for event in talk.take_events() { /* "tip" ... */ }
 let who = find_interaction(player_rect, facing, 14.0, &npc_rects);   // index of the NPC in front
 ```
 In Tiled, an object with Class `npc` and a string property `text` (blank line = new page) becomes a talking NPC in `examples/rpg`.
+
+### Items, menus and save files
+```rust
+let db = ItemDb::new(vec![ItemDef::new("apple", "Apple", "A crisp red apple.").with_max_stack(9)])?;
+let mut bag = Inventory::new(8);                       // 8 slots
+let left = bag.add(&db, "apple", 12)?;                 // how many did NOT fit (0 = all added)
+bag.remove("apple", 2);                                // all-or-nothing
+
+let mut menu = ListMenu::new(bag.len(), 6);            // 6 rows visible
+menu.next(); menu.prev(); menu.selected(); menu.visible();   // wraps; the window follows the cursor
+
+let mut save = SaveData::new();
+save.set("map", "village")?;
+bag.save_into(&mut save)?;
+save.save_to_file("savegame.txt")?;                    // written to a temp file, then moved into place
+let save = SaveData::load_from_file("savegame.txt")?;  // strict: a damaged file is an error, never half-loaded
+let bag = Inventory::load_from(&save, &db)?;           // every stack is checked against the item list
+```
+Save files are plain text (`fire-opal-save 1`, then one `key=value` per line). In `examples/rpg`, Tab opens the menu; objects with Class `pickup` (properties `item`, `qty`) lie on the ground and are collected by walking over them.
 
 ### UI
 - UI elements: Panels, Buttons, Labels (with rendered text, `text_scale`, centered button text)
