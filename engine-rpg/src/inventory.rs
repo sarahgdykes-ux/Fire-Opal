@@ -25,12 +25,14 @@ pub struct ItemDef {
     pub max_stack: u32,
     /// Which picture to draw; the game decides what the number means.
     pub icon: u32,
+    /// HP restored when used (0 = not a healing item).
+    pub heal: u32,
 }
 
 impl ItemDef {
     /// A stackable-to-99 item with icon 0.
     pub fn new(id: &str, name: &str, description: &str) -> Self {
-        Self { id: id.into(), name: name.into(), description: description.into(), max_stack: 99, icon: 0 }
+        Self { id: id.into(), name: name.into(), description: description.into(), max_stack: 99, icon: 0, heal: 0 }
     }
 
     pub fn with_max_stack(mut self, max_stack: u32) -> Self {
@@ -40,6 +42,11 @@ impl ItemDef {
 
     pub fn with_icon(mut self, icon: u32) -> Self {
         self.icon = icon;
+        self
+    }
+
+    pub fn with_heal(mut self, heal: u32) -> Self {
+        self.heal = heal;
         self
     }
 }

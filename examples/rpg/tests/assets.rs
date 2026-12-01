@@ -152,3 +152,39 @@ fn pickups_lie_on_open_ground_with_unique_valid_names() {
     }
     assert_eq!(found, 5);
 }
+
+#[test]
+fn enemies_stand_on_open_ground_away_from_arrivals_with_valid_groups() {
+    // Keep in step with src/enemies.rs.
+    const KINDS: [&str; 2] = ["slime", "bat"];
+    let mut found = 0;
+    for (name, _) in MAPS {
+        let (tiled, objects) = load(name);
+        let mut names = std::collections::HashSet::new();
+        for foe in objects.props_of("enemy") {
+            found += 1;
+            let label = &foe.name;
+            assert!(
+                !label.is_empty() && label.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || c == '-'),
+                "{name}: enemy name '{label}' must be lowercase letters, digits, '_' or '-'"
+            );
+            assert!(names.insert(label.clone()), "{name}: two enemies are named '{label}'");
+            let kinds = foe.properties.get_str("kinds").unwrap_or_else(|| panic!("{name}: '{label}' needs 'kinds'"));
+            let list: Vec<&str> = kinds.split(',').map(str::trim).collect();
+            assert!((1..=4).contains(&list.len()), "{name}: '{label}' needs 1 to 4 kinds");
+            assert!(list.iter().all(|k| KINDS.contains(k)), "{name}: '{label}' has an unknown kind in '{kinds}'");
+
+            let rect = Rect::from_center(Vec2::new(foe.pos.x, foe.pos.y - 8.0), Vec2::new(28.0, 20.0));
+            assert!(!overlaps_solid(&tiled, rect), "{name}: '{label}' stands in a wall");
+            // Arriving or respawning must not start a fight at once.
+            let zone = rect.expand(Vec2::splat(24.0));
+            for spawn in &objects.spawns {
+                assert!(!zone.intersects(body_rect(spawn.pos)), "{name}: '{label}' is too close to spawn '{}'", spawn.name);
+            }
+            for warp in &objects.warps {
+                assert!(!zone.intersects(warp.rect), "{name}: '{label}' is too close to a warp");
+            }
+        }
+    }
+    assert_eq!(found, 3);
+}

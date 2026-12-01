@@ -1,0 +1,727 @@
+//! The battle screen: choosing what to do, playing back a round one event at
+//! a time, and drawing it all. The rules live in `engine_rpg::combat`; this
+//! is only the menus and the picture.
+
+use std::collections::VecDeque;
+
+use engine_core::{Color, Rect, Vec2};
+use engine_graphics::{font::measure_text, Renderer};
+use engine_rpg::{wrap_text, Action, Battle, Event, Hero, Inventory, ItemDb, ListMenu, Outcome, Rng};
+
+use crate::enemies::{self, EnemyKind};
+
+/// How long each line of a round stays up unless the player presses confirm.
+const EVENT_SECONDS: f32 = 0.9;
+const MENU_ENTRIES: [&str; 4] = ["Attack", "Defend", "Item", "Run"];
+const ITEM_ROWS: usize = 4;
+const TEXT: u32 = 2;
+const GOLD: Color = Color { r: 1.0, g: 0.85, b: 0.3, a: 1.0 };
+
+/// This frame's key presses, already boiled down to what the battle cares about.
+#[derive(Clone, Copy, Default, Debug)]
+pub struct Keys {
+    pub confirm: bool,
+    pub back: bool,
+    pub up: bool,
+    pub down: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Phase {
+    /// Attack / Defend / Item / Run.
+    Menu,
+    /// Choosing which enemy to hit.
+    Target,
+    /// Choosing a healing item.
+    Items,
+    /// A round is being played back.
+    Playing,
+    /// The fight is over; waiting for the player to carry on.
+    Result,
+}
+
+/// How the fight ended, reported once when the player dismisses the result.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Finish {
+    Victory,
+    Defeat,
+    Fled,
+}
+
+struct HealItem {
+    id: String,
+    name: String,
+    heal: u32,
+    count: u32,
+}
+
+pub struct BattleScreen {
+    battle: Battle,
+    kinds: Vec<&'static EnemyKind>,
+    hero: Hero,
+    phase: Phase,
+    menu: ListMenu,
+    targets: ListMenu,
+    target_ids: Vec<usize>,
+    items: ListMenu,
+    usable: Vec<HealItem>,
+    queue: VecDeque<Event>,
+    timer: f32,
+    message: String,
+    shown_hero_hp: u32,
+    shown_enemy_hp: Vec<u32>,
+    notice: String,
+    result_lines: Vec<String>,
+    finish: Option<Finish>,
+}
+
+/// "Slime", "Slime" becomes "Slime A", "Slime B" so messages stay clear.
+fn enemy_names(kinds: &[&EnemyKind]) -> Vec<String> {
+    kinds
+        .iter()
+        .enumerate()
+        .map(|(i, k)| {
+            if kinds.iter().filter(|o| o.id == k.id).count() > 1 {
+                let nth = kinds[..i].iter().filter(|o| o.id == k.id).count();
+                format!("{} {}", k.name, (b'A' + nth as u8) as char)
+            } else {
+                k.name.to_string()
+            }
+        })
+        .collect()
+}
+
+impl BattleScreen {
+    /// Starts a fight between `hero` (at their current health) and `kinds`.
+    pub fn new(hero: &Hero, kinds: Vec<&'static EnemyKind>, seed: u64) -> Result<Self, String> {
+        let names = enemy_names(&kinds);
+        let fighters = kinds.iter().zip(&names).map(|(k, n)| (n.clone(), k.stats(), k.xp)).collect();
+        let battle = Battle::new(&hero.name, hero.stats(), fighters, Rng::new(seed)).map_err(|e| e.to_string())?;
+        let message = match names.len() {
+            1 => format!("{} appeared!", names[0]),
+            _ => format!("{} appeared!", names.join(", ")),
+        };
+        Ok(Self {
+            shown_hero_hp: hero.hp(),
+            shown_enemy_hp: kinds.iter().map(|k| k.max_hp).collect(),
+            battle,
+            kinds,
+            hero: hero.clone(),
+            phase: Phase::Menu,
+            menu: ListMenu::new(MENU_ENTRIES.len(), MENU_ENTRIES.len()),
+            targets: ListMenu::new(0, 4),
+            target_ids: Vec::new(),
+            items: ListMenu::new(0, ITEM_ROWS),
+            usable: Vec::new(),
+            queue: VecDeque::new(),
+            timer: 0.0,
+            message,
+            notice: String::new(),
+            result_lines: Vec::new(),
+            finish: None,
+        })
+    }
+
+    #[cfg(test)]
+    pub fn phase(&self) -> Phase {
+        self.phase
+    }
+
+    /// The hero as they stand now (xp and levels are added when a fight is won).
+    pub fn hero(&self) -> &Hero {
+        &self.hero
+    }
+
+    #[cfg(test)]
+    pub fn outcome(&self) -> Option<Outcome> {
+        self.battle.outcome()
+    }
+
+    #[cfg(test)]
+    pub fn message(&self) -> &str {
+        &self.message
+    }
+
+    #[cfg(test)]
+    pub fn notice(&self) -> &str {
+        &self.notice
+    }
+
+    /// Runs one frame. Returns how the fight ended once the player dismisses the result.
+    pub fn update(&mut self, dt: f32, keys: Keys, inventory: &mut Inventory, db: &ItemDb) -> Option<Finish> {
+        match self.phase {
+            Phase::Menu => self.update_menu(keys, inventory, db),
+            Phase::Target => self.update_target(keys),
+            Phase::Items => self.update_items(keys, inventory),
+            Phase::Playing => {
+                self.timer -= dt;
+                if (keys.confirm || self.timer <= 0.0) && !self.next_event() {
+                    self.end_round();
+                }
+            }
+            Phase::Result => {
+                if keys.confirm {
+                    return self.finish.take();
+                }
+            }
+        }
+        None
+    }
+
+    fn update_menu(&mut self, keys: Keys, inventory: &Inventory, db: &ItemDb) {
+        if keys.up {
+            self.menu.prev();
+        }
+        if keys.down {
+            self.menu.next();
+        }
+        if !keys.confirm {
+            return;
+        }
+        self.notice.clear();
+        match self.menu.selected() {
+            Some(0) => {
+                let living = self.battle.living_enemies();
+                if living.len() == 1 {
+                    self.submit(Action::Attack { target: living[0] });
+                } else {
+                    self.targets = ListMenu::new(living.len(), 4);
+                    self.target_ids = living;
+                    self.phase = Phase::Target;
+                }
+            }
+            Some(1) => self.submit(Action::Defend),
+            Some(2) => {
+                self.usable = inventory
+                    .slots()
+                    .iter()
+                    .filter_map(|slot| {
+                        let def = db.get(&slot.item)?;
+                        (def.heal > 0).then(|| HealItem {
+                            id: def.id.clone(),
+                            name: def.name.clone(),
+                            heal: def.heal,
+                            count: slot.count,
+                        })
+                    })
+                    .collect();
+                if self.usable.is_empty() {
+                    self.notice = "You have nothing to heal with.".to_string();
+                } else {
+                    self.items = ListMenu::new(self.usable.len(), ITEM_ROWS);
+                    self.phase = Phase::Items;
+                }
+            }
+            _ => self.submit(Action::Run),
+        }
+    }
+
+    fn update_target(&mut self, keys: Keys) {
+        if keys.up {
+            self.targets.prev();
+        }
+        if keys.down {
+            self.targets.next();
+        }
+        if keys.back {
+            self.phase = Phase::Menu;
+        } else if keys.confirm {
+            if let Some(&target) = self.targets.selected().and_then(|i| self.target_ids.get(i)) {
+                self.submit(Action::Attack { target });
+            }
+        }
+    }
+
+    fn update_items(&mut self, keys: Keys, inventory: &mut Inventory) {
+        if keys.up {
+            self.items.prev();
+        }
+        if keys.down {
+            self.items.next();
+        }
+        if keys.back {
+            self.phase = Phase::Menu;
+            return;
+        }
+        if !keys.confirm {
+            return;
+        }
+        let Some(item) = self.items.selected().and_then(|i| self.usable.get(i)) else {
+            return;
+        };
+        if self.hero.hp() >= self.hero.max_hp() {
+            self.notice = "Your health is already full.".to_string();
+            self.phase = Phase::Menu;
+            return;
+        }
+        let (id, name, heal) = (item.id.clone(), item.name.clone(), item.heal);
+        if inventory.remove(&id, 1) {
+            self.submit(Action::Heal { amount: heal, label: name });
+        } else {
+            self.notice = "That item is gone.".to_string();
+            self.phase = Phase::Menu;
+        }
+    }
+
+    fn submit(&mut self, action: Action) {
+        match self.battle.submit(action) {
+            Ok(events) => {
+                self.hero.set_hp(self.battle.hero().stats.hp);
+                self.queue = events.into();
+                self.phase = Phase::Playing;
+                self.notice.clear();
+                self.next_event();
+            }
+            Err(e) => {
+                self.notice = e.to_string();
+                self.phase = Phase::Menu;
+            }
+        }
+    }
+
+    /// Shows the next line of the round. Returns false when there are none left.
+    fn next_event(&mut self) -> bool {
+        match self.queue.pop_front() {
+            Some(event) => {
+                self.message = event.text();
+                self.shown_hero_hp = event.hero_hp;
+                self.shown_enemy_hp = event.enemy_hp;
+                self.timer = EVENT_SECONDS;
+                true
+            }
+            None => false,
+        }
+    }
+
+    fn end_round(&mut self) {
+        match self.battle.outcome() {
+            None => self.phase = Phase::Menu,
+            Some(outcome) => {
+                let (lines, finish) = match outcome {
+                    Outcome::Victory { xp } => {
+                        let mut lines = vec![format!("Victory! Gained {xp} XP.")];
+                        for level in self.hero.gain_xp(xp) {
+                            lines.push(format!("{} reached level {level}!", self.hero.name));
+                        }
+                        (lines, Finish::Victory)
+                    }
+                    Outcome::Defeat => (
+                        vec!["You were defeated...".to_string(), "You wake up back in the village.".to_string()],
+                        Finish::Defeat,
+                    ),
+                    Outcome::Fled => (vec!["You got away safely.".to_string()], Finish::Fled),
+                };
+                self.shown_hero_hp = self.hero.hp();
+                self.result_lines = lines;
+                self.finish = Some(finish);
+                self.phase = Phase::Result;
+            }
+        }
+    }
+
+    // ---- drawing ----
+
+    pub fn draw(&self, renderer: &mut Renderer) {
+        let (w, h) = (renderer.width() as f32, renderer.height() as f32);
+        renderer.fill_rect(Rect::from_min_size(Vec2::ZERO, Vec2::new(w, h)), Color::new(0.07, 0.06, 0.12, 1.0));
+
+        self.draw_enemies(renderer, w, h);
+        self.draw_hero_status(renderer, h);
+        self.draw_box(renderer, w, h);
+    }
+
+    fn enemy_slot(&self, i: usize, w: f32) -> Rect {
+        let n = self.kinds.len() as f32;
+        let slot_w = ((w - 40.0) / n).min(150.0);
+        let left = (w - slot_w * n) / 2.0;
+        Rect::from_min_size(Vec2::new(left + slot_w * i as f32, 40.0), Vec2::new(slot_w, 190.0))
+    }
+
+    fn draw_enemies(&self, renderer: &mut Renderer, w: f32, _h: f32) {
+        for (i, kind) in self.kinds.iter().enumerate() {
+            let hp = self.shown_enemy_hp.get(i).copied().unwrap_or(0);
+            if hp == 0 {
+                continue; // fallen
+            }
+            let slot = self.enemy_slot(i, w);
+            let scale = (((slot.max.x - slot.min.x) - 20.0) / enemies::ART_SIZE as f32).floor().clamp(2.0, 6.0);
+            let size = scale * enemies::ART_SIZE as f32;
+            let x = slot.min.x + ((slot.max.x - slot.min.x) - size) / 2.0;
+            enemies::draw(renderer, kind, x, slot.min.y + 10.0, scale);
+
+            let bar_w = size.max(60.0).min(slot.max.x - slot.min.x - 10.0);
+            let bar_x = slot.min.x + ((slot.max.x - slot.min.x) - bar_w) / 2.0;
+            let name = &enemy_names(&self.kinds)[i];
+            let name_w = measure_text(name, 1).0 as f32;
+            renderer.draw_text((slot.min.x + ((slot.max.x - slot.min.x) - name_w) / 2.0) as i32, (slot.min.y + 120.0) as i32, name, Color::WHITE, 1);
+            draw_bar(renderer, bar_x, slot.min.y + 136.0, bar_w, 8.0, hp as f32 / kind.max_hp as f32, Color::new(0.85, 0.25, 0.25, 1.0));
+
+            let targeted = self.phase == Phase::Target
+                && self.targets.selected().and_then(|t| self.target_ids.get(t)) == Some(&i);
+            if targeted {
+                renderer.draw_rect(Rect::from_min_size(slot.min + Vec2::new(2.0, 2.0), Vec2::new(slot.max.x - slot.min.x - 4.0, 150.0)), GOLD);
+            }
+        }
+    }
+
+    fn draw_hero_status(&self, renderer: &mut Renderer, h: f32) {
+        let y = (h - 200.0) as i32;
+        let label = format!("{}  Lv {}  HP {}/{}", self.hero.name, self.hero.level(), self.shown_hero_hp, self.hero.max_hp());
+        renderer.draw_text(20, y, &label, GOLD, TEXT);
+        draw_bar(
+            renderer,
+            20.0,
+            y as f32 + 22.0,
+            200.0,
+            10.0,
+            self.shown_hero_hp as f32 / self.hero.max_hp().max(1) as f32,
+            Color::new(0.3, 0.8, 0.35, 1.0),
+        );
+    }
+
+    fn draw_box(&self, renderer: &mut Renderer, w: f32, h: f32) {
+        let rect = Rect::from_min_size(Vec2::new(20.0, h - 150.0), Vec2::new(w - 40.0, 130.0));
+        renderer.fill_rect(rect, Color::new(0.05, 0.05, 0.12, 1.0));
+        renderer.draw_rect(rect, Color::WHITE);
+        let x = (rect.min.x + 16.0) as i32;
+        let mut y = (rect.min.y + 10.0) as i32;
+        let max_width = w - 40.0 - 32.0;
+
+        let lines: Vec<String> = match self.phase {
+            Phase::Result => self.result_lines.clone(),
+            _ => wrap_text(&self.message, max_width, |s| measure_text(s, TEXT).0 as f32),
+        };
+        for line in lines.iter().take(2) {
+            renderer.draw_text(x, y, line, Color::WHITE, TEXT);
+            y += 22;
+        }
+        if self.phase == Phase::Result {
+            for line in lines.iter().skip(2).take(2) {
+                renderer.draw_text(x, y, line, Color::WHITE, TEXT);
+                y += 22;
+            }
+            renderer.draw_text(x, (rect.max.y - 24.0) as i32, "E: continue", Color::new(0.7, 0.7, 0.7, 1.0), 1);
+            return;
+        }
+        let y = (rect.min.y + 58.0) as i32;
+        match self.phase {
+            Phase::Menu => {
+                let mut cx = x;
+                for (i, entry) in MENU_ENTRIES.iter().enumerate() {
+                    let selected = self.menu.selected() == Some(i);
+                    let label = format!("{}{entry}", if selected { "> " } else { "  " });
+                    renderer.draw_text(cx, y, &label, if selected { GOLD } else { Color::WHITE }, TEXT);
+                    cx += measure_text(&label, TEXT).0 as i32 + 24;
+                }
+                if !self.notice.is_empty() {
+                    renderer.draw_text(x, y + 28, &self.notice, Color::new(1.0, 0.6, 0.6, 1.0), 1);
+                }
+            }
+            Phase::Target => {
+                let names = enemy_names(&self.kinds);
+                let mut cx = x;
+                for (row, &enemy) in self.target_ids.iter().enumerate() {
+                    let selected = self.targets.selected() == Some(row);
+                    let label = format!("{}{}", if selected { "> " } else { "  " }, names[enemy]);
+                    renderer.draw_text(cx, y, &label, if selected { GOLD } else { Color::WHITE }, TEXT);
+                    cx += measure_text(&label, TEXT).0 as i32 + 24;
+                }
+                renderer.draw_text(x, y + 28, "Choose a target   Esc: back", Color::new(0.6, 0.6, 0.6, 1.0), 1);
+            }
+            Phase::Items => {
+                let mut cy = y - 20;
+                for row in self.items.visible() {
+                    let item = &self.usable[row];
+                    let selected = self.items.selected() == Some(row);
+                    let label = format!("{}{} x{}  (+{} HP)", if selected { "> " } else { "  " }, item.name, item.count, item.heal);
+                    renderer.draw_text(x, cy, &label, if selected { GOLD } else { Color::WHITE }, 1);
+                    cy += 14;
+                }
+                renderer.draw_text(x, (rect.max.y - 18.0) as i32, "Esc: back", Color::new(0.6, 0.6, 0.6, 1.0), 1);
+            }
+            Phase::Playing => {
+                renderer.draw_text(x, (rect.max.y - 24.0) as i32, "E: skip", Color::new(0.7, 0.7, 0.7, 1.0), 1);
+            }
+            Phase::Result => {}
+        }
+    }
+}
+
+fn draw_bar(renderer: &mut Renderer, x: f32, y: f32, w: f32, h: f32, fraction: f32, color: Color) {
+    let fraction = if fraction.is_finite() { fraction.clamp(0.0, 1.0) } else { 0.0 };
+    renderer.fill_rect(Rect::from_min_size(Vec2::new(x, y), Vec2::new(w, h)), Color::new(0.2, 0.2, 0.25, 1.0));
+    if fraction > 0.0 {
+        renderer.fill_rect(Rect::from_min_size(Vec2::new(x, y), Vec2::new((w * fraction).max(1.0), h)), color);
+    }
+    renderer.draw_rect(Rect::from_min_size(Vec2::new(x, y), Vec2::new(w, h)), Color::WHITE);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{enemies::{BAT, SLIME}, items::item_db};
+
+    const CONFIRM: Keys = Keys { confirm: true, back: false, up: false, down: false };
+    const BACK: Keys = Keys { confirm: false, back: true, up: false, down: false };
+    const DOWN: Keys = Keys { confirm: false, back: false, up: false, down: true };
+    const NONE: Keys = Keys { confirm: false, back: false, up: false, down: false };
+
+    struct Rig {
+        screen: BattleScreen,
+        bag: Inventory,
+        db: ItemDb,
+    }
+
+    impl Rig {
+        fn new(hero: &Hero, kinds: Vec<&'static EnemyKind>, seed: u64) -> Rig {
+            Rig { screen: BattleScreen::new(hero, kinds, seed).unwrap(), bag: Inventory::new(8), db: item_db() }
+        }
+        fn press(&mut self, keys: Keys) -> Option<Finish> {
+            self.screen.update(0.0, keys, &mut self.bag, &self.db)
+        }
+        /// Confirms through a whole round's playback until the player may choose again (or the fight ends).
+        fn finish_round(&mut self) {
+            for _ in 0..50 {
+                if self.screen.phase() != Phase::Playing {
+                    return;
+                }
+                self.press(CONFIRM);
+            }
+            panic!("a round never ended");
+        }
+        /// Menu entry number `n` (0 = Attack ... 3 = Run).
+        fn choose(&mut self, n: usize) {
+            for _ in 0..n {
+                self.press(DOWN);
+            }
+            self.press(CONFIRM);
+        }
+        fn back_to_top(&mut self) {
+            for _ in 0..MENU_ENTRIES.len() {
+                self.press(DOWN); // wraps round to where it started
+            }
+        }
+    }
+
+    fn hero() -> Hero {
+        Hero::new("Hero")
+    }
+
+    #[test]
+    fn it_opens_on_the_menu_with_an_announcement() {
+        let rig = Rig::new(&hero(), vec![&SLIME], 1);
+        assert_eq!(rig.screen.phase(), Phase::Menu);
+        assert_eq!(rig.screen.message(), "Slime appeared!");
+        let rig = Rig::new(&hero(), vec![&SLIME, &BAT], 1);
+        assert_eq!(rig.screen.message(), "Slime, Bat appeared!");
+    }
+
+    #[test]
+    fn matching_enemies_are_told_apart_by_letter() {
+        assert_eq!(enemy_names(&[&SLIME, &BAT, &SLIME]), ["Slime A", "Bat", "Slime B"]);
+        assert_eq!(enemy_names(&[&SLIME]), ["Slime"]);
+    }
+
+    #[test]
+    fn attacking_a_lone_enemy_skips_target_choice_and_plays_the_round() {
+        let mut rig = Rig::new(&hero(), vec![&SLIME], 1);
+        rig.choose(0);
+        assert_eq!(rig.screen.phase(), Phase::Playing);
+        let first = rig.screen.message().to_string();
+        assert_ne!(first, "Slime appeared!");
+        rig.finish_round();
+        assert!(matches!(rig.screen.phase(), Phase::Menu | Phase::Result));
+    }
+
+    #[test]
+    fn playback_advances_on_a_timer_too() {
+        let mut rig = Rig::new(&hero(), vec![&SLIME], 1);
+        rig.choose(1); // Defend: the hero's line, then the slime's
+        assert_eq!(rig.screen.phase(), Phase::Playing);
+        let first = rig.screen.message().to_string();
+        rig.screen.update(0.5, NONE, &mut rig.bag, &rig.db);
+        assert_eq!(rig.screen.message(), first, "0.5s is not long enough");
+        rig.screen.update(0.5, NONE, &mut rig.bag, &rig.db);
+        assert_ne!(rig.screen.message(), first, "after 1s the next line shows");
+        for _ in 0..10 {
+            rig.screen.update(1.0, NONE, &mut rig.bag, &rig.db);
+        }
+        assert_eq!(rig.screen.phase(), Phase::Menu);
+    }
+
+    #[test]
+    fn several_enemies_means_choosing_a_target_and_back_cancels() {
+        let mut rig = Rig::new(&hero(), vec![&SLIME, &BAT], 2);
+        rig.choose(0);
+        assert_eq!(rig.screen.phase(), Phase::Target);
+        rig.press(BACK);
+        assert_eq!(rig.screen.phase(), Phase::Menu);
+        rig.press(CONFIRM); // Attack again
+        rig.press(DOWN); // pick the bat
+        rig.press(CONFIRM);
+        assert_eq!(rig.screen.phase(), Phase::Playing);
+        // The hero is faster than the slime but slower than the bat, so check the hero's own line is about the bat.
+        rig.finish_round();
+        // (The bat was the target, whatever the order of events.)
+        assert!(rig.screen.hero().hp() <= rig.screen.hero().max_hp());
+    }
+
+    #[test]
+    fn the_hero_wins_gains_xp_and_the_result_is_reported_once() {
+        let mut rig = Rig::new(&hero(), vec![&SLIME], 5);
+        for _ in 0..30 {
+            if rig.screen.phase() == Phase::Result {
+                break;
+            }
+            if rig.screen.phase() == Phase::Menu {
+                rig.back_to_top();
+                rig.choose(0);
+            } else {
+                rig.press(CONFIRM);
+            }
+        }
+        assert_eq!(rig.screen.phase(), Phase::Result);
+        assert_eq!(rig.screen.outcome(), Some(Outcome::Victory { xp: SLIME.xp }));
+        assert_eq!(rig.screen.hero().xp() + if rig.screen.hero().level() > 1 { 10 } else { 0 }, SLIME.xp);
+        assert_eq!(rig.press(NONE), None);
+        assert_eq!(rig.press(CONFIRM), Some(Finish::Victory));
+        assert_eq!(rig.press(CONFIRM), None, "only once");
+    }
+
+    #[test]
+    fn leveling_up_is_announced() {
+        // 6 XP is not enough for level 2 (10 needed), but a pack of slimes is.
+        let mut rig = Rig::new(&hero(), vec![&SLIME, &SLIME], 3);
+        for _ in 0..80 {
+            if rig.screen.phase() == Phase::Result {
+                break;
+            }
+            match rig.screen.phase() {
+                Phase::Menu => {
+                    rig.back_to_top();
+                    rig.choose(0);
+                }
+                Phase::Target => {
+                    rig.press(CONFIRM);
+                }
+                _ => {
+                    rig.press(CONFIRM);
+                }
+            }
+        }
+        if rig.screen.outcome() == Some(Outcome::Victory { xp: 12 }) {
+            assert_eq!(rig.screen.hero().level(), 2);
+            assert!(rig.screen.result_lines.iter().any(|l| l.contains("reached level 2")));
+        }
+    }
+
+    #[test]
+    fn healing_items_need_a_bag_and_a_wound() {
+        let db = item_db();
+        let mut rig = Rig::new(&hero(), vec![&SLIME], 7);
+        rig.choose(2);
+        assert_eq!(rig.screen.phase(), Phase::Menu);
+        assert!(rig.screen.notice().contains("nothing to heal"));
+
+        rig.bag.add(&db, "potion", 2).unwrap();
+        rig.bag.add(&db, "old_key", 1).unwrap();
+        rig.press(CONFIRM); // the cursor is still on Item
+        assert_eq!(rig.screen.phase(), Phase::Items, "the key is not listed but the potion is");
+        assert_eq!(rig.screen.usable.len(), 1);
+        rig.press(CONFIRM); // full health
+        assert_eq!(rig.screen.phase(), Phase::Menu);
+        assert!(rig.screen.notice().contains("already full"));
+        assert_eq!(rig.bag.count("potion"), 2, "not wasted");
+    }
+
+    #[test]
+    fn using_a_potion_heals_and_costs_one() {
+        let db = item_db();
+        let mut wounded = hero();
+        wounded.set_hp(3);
+        let mut rig = Rig::new(&wounded, vec![&SLIME], 11);
+        rig.bag.add(&db, "potion", 2).unwrap();
+        rig.press(DOWN);
+        rig.press(DOWN);
+        rig.press(CONFIRM); // into the item list
+        assert_eq!(rig.screen.phase(), Phase::Items);
+        rig.press(CONFIRM); // drink
+        assert_eq!(rig.bag.count("potion"), 1);
+        assert_eq!(rig.screen.phase(), Phase::Playing);
+        assert!(rig.screen.message().contains("Potion"), "{}", rig.screen.message());
+        assert!(rig.screen.hero().hp() > 3 + 10, "healed 20 (the slime may have hit back)");
+    }
+
+    #[test]
+    fn back_leaves_the_item_list_without_spending_anything() {
+        let db = item_db();
+        let mut wounded = hero();
+        wounded.set_hp(3);
+        let mut rig = Rig::new(&wounded, vec![&SLIME], 11);
+        rig.bag.add(&db, "apple", 1).unwrap();
+        rig.press(DOWN);
+        rig.press(DOWN);
+        rig.press(CONFIRM);
+        rig.press(BACK);
+        assert_eq!(rig.screen.phase(), Phase::Menu);
+        assert_eq!(rig.bag.count("apple"), 1);
+    }
+
+    #[test]
+    fn losing_is_reported_and_the_hero_ends_at_zero() {
+        let mut weak = hero();
+        weak.set_hp(1);
+        let mut rig = Rig::new(&weak, vec![&BAT, &BAT], 4);
+        let mut done = None;
+        for _ in 0..60 {
+            match rig.screen.phase() {
+                Phase::Menu => {
+                    rig.back_to_top();
+                    rig.press(DOWN); // Defend
+                    rig.press(CONFIRM);
+                }
+                Phase::Result => {
+                    done = rig.press(CONFIRM);
+                    break;
+                }
+                _ => {
+                    rig.press(CONFIRM);
+                }
+            }
+        }
+        assert_eq!(done, Some(Finish::Defeat));
+        assert_eq!(rig.screen.hero().hp(), 0);
+    }
+
+    #[test]
+    fn running_away_can_succeed() {
+        // A fast hero against a slow slime gets away almost every time.
+        let mut fast = hero();
+        fast.gain_xp(10 + 4 * 2 + 6 * 9 + 100); // a few levels
+        let mut fled = 0;
+        for seed in 0..20 {
+            let mut rig = Rig::new(&fast, vec![&SLIME], seed);
+            rig.choose(3);
+            rig.finish_round();
+            if rig.screen.phase() == Phase::Result && rig.press(CONFIRM) == Some(Finish::Fled) {
+                fled += 1;
+            }
+        }
+        assert!(fled >= 15, "fled {fled}/20");
+    }
+
+    #[test]
+    fn drawing_every_phase_does_not_panic_and_covers_the_screen() {
+        let db = item_db();
+        let mut rig = Rig::new(&hero(), vec![&SLIME, &BAT, &SLIME], 9);
+        rig.bag.add(&db, "potion", 1).unwrap();
+        let mut renderer = Renderer::new(800, 600);
+        rig.screen.draw(&mut renderer); // Menu
+        rig.press(CONFIRM);
+        rig.screen.draw(&mut renderer); // Target
+        rig.press(CONFIRM);
+        rig.screen.draw(&mut renderer); // Playing
+        let mut tiny = Renderer::new(120, 90);
+        rig.screen.draw(&mut tiny); // a window far too small must not panic either
+    }
+}

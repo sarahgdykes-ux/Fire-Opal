@@ -2,7 +2,8 @@
 //! and tree collision, a following camera, Y-sorting, and maps loaded from
 //! Tiled JSON files (`assets/*.json`) with spawn points, warps between maps
 //! and trees and NPCs placed as map objects, plus a typewriter dialogue box
-//! with branching choices. Edit the maps in the Tiled editor.
+//! with branching choices, items, menus and save files, and turn-based
+//! battles against enemies placed in the maps. Edit the maps in the Tiled editor.
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -16,12 +17,17 @@ use engine_core::{Color, Rect, Vec2};
 use engine_graphics::{font::measure_text, Renderer};
 use engine_input::KeyCode;
 use engine_rpg::{
-    find_interaction, wrap_text, y_sort, Conversation, Direction, Inventory, ItemDb, ListMenu,
-    MapObjects, Node, SaveData, SaveError, Script, TopDownMover,
+    find_interaction, wrap_text, y_sort, Conversation, Direction, Hero, Inventory, ItemDb,
+    ListMenu, MapObjects, Node, Rng, SaveData, SaveError, Script, TopDownMover,
 };
 use engine_tiled::{Properties, TiledMap};
 
+mod battle;
+mod enemies;
 mod items;
+
+use battle::{BattleScreen, Finish, Keys};
+use enemies::EnemyKind;
 
 /// World units per Tiled pixel: the 16px art is drawn at 2x.
 const SCALE: f32 = 2.0;
@@ -49,6 +55,9 @@ const TOAST_SECONDS: f32 = 2.5;
 const PAUSE_ENTRIES: [&str; 4] = ["Items", "Save", "Load", "Close"];
 const START_MAP: &str = "village";
 const START_SPAWN: &str = "start";
+const HERO_NAME: &str = "Hero";
+const FOE_SIZE: Vec2 = Vec2 { x: 28.0, y: 20.0 }; // touching this starts a battle
+const FLEE_COOLDOWN: f32 = 2.0; // seconds enemies leave you alone after you run or wake up
 
 fn noise(x: u32, y: u32, seed: u32) -> u32 {
     (x.wrapping_mul(73_856_093) ^ y.wrapping_mul(19_349_663) ^ seed.wrapping_mul(83_492_791)) % 100
@@ -218,6 +227,7 @@ struct Assets {
     tree_texture: Arc<Texture>,
     npc_sheet: SpriteSheet,
     item_sheet: SpriteSheet,
+    enemy_textures: Vec<(&'static str, Arc<Texture>)>,
     db: ItemDb,
 }
 
@@ -227,9 +237,22 @@ impl Assets {
             tree_texture: Arc::new(make_tree_texture()),
             npc_sheet: make_character_sheet(NPC_SHIRT),
             item_sheet: items::make_item_sheet(),
+            enemy_textures: enemies::ALL.iter().map(|k| (k.id, Arc::new(enemies::make_texture(k)))).collect(),
             db: items::item_db(),
         }
     }
+
+    fn enemy_texture(&self, id: &str) -> Option<Arc<Texture>> {
+        self.enemy_textures.iter().find(|(i, _)| *i == id).map(|(_, t)| t.clone())
+    }
+}
+
+/// An enemy (or group of them) standing in a map. Touching it starts a battle.
+struct Foe {
+    key: String, // "map/name": what a save file remembers as defeated
+    kinds: Vec<&'static EnemyKind>,
+    rect: Rect,
+    sprite: Sprite,
 }
 
 /// An item lying on the ground. Walking over it picks it up.
@@ -250,6 +273,7 @@ struct Area {
     trunks: Vec<Rect>, // tree trunks block movement; the foliage does not
     npcs: Vec<Npc>,
     pickups: Vec<Pickup>,
+    foes: Vec<Foe>,
 }
 
 /// The conversation for an NPC: a code-defined branching script if its `script`
@@ -280,8 +304,26 @@ fn hermit_script() -> Script {
     .expect("the hermit's script is valid")
 }
 
-/// `picked` holds the keys of pickups already collected, which are left out.
-fn load_area(name: &str, assets: &Assets, picked: &HashSet<String>) -> Result<Area, String> {
+/// Objects that a save file remembers are named with lowercase letters,
+/// digits, '_' or '-' so their "map/name" key is safe to write.
+fn check_key_name(map: &str, what: &str, name: &str) -> Result<(), String> {
+    let ok = !name.is_empty()
+        && name.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || c == '-');
+    if ok {
+        Ok(())
+    } else {
+        Err(format!("{map}: {what} is named '{name}'; use lowercase letters, digits, '_' or '-'"))
+    }
+}
+
+/// `picked` and `defeated` hold the keys of pickups already collected and
+/// enemies already beaten, which are left out.
+fn load_area(
+    name: &str,
+    assets: &Assets,
+    picked: &HashSet<String>,
+    defeated: &HashSet<String>,
+) -> Result<Area, String> {
     let (_, text) = MAPS
         .iter()
         .find(|(n, _)| *n == name)
@@ -322,11 +364,7 @@ fn load_area(name: &str, assets: &Assets, picked: &HashSet<String>) -> Result<Ar
     }
     let mut pickups = Vec::new();
     for prop in objects.props_of("pickup") {
-        let ok_name = !prop.name.is_empty()
-            && prop.name.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || c == '-');
-        if !ok_name {
-            return Err(format!("{name}: a pickup is named '{}'; use lowercase letters, digits, '_' or '-'", prop.name));
-        }
+        check_key_name(name, "a pickup", &prop.name)?;
         let key = format!("{name}/{}", prop.name);
         if picked.contains(&key) {
             continue;
@@ -356,7 +394,32 @@ fn load_area(name: &str, assets: &Assets, picked: &HashSet<String>) -> Result<Ar
                 .with_position(prop.pos),
         });
     }
-    Ok(Area { name: name.to_string(), map, objects, trees, trunks, npcs, pickups })
+    let mut foes = Vec::new();
+    for prop in objects.props_of("enemy") {
+        check_key_name(name, "an enemy", &prop.name)?;
+        let key = format!("{name}/{}", prop.name);
+        if defeated.contains(&key) {
+            continue;
+        }
+        let list = prop
+            .properties
+            .get_str("kinds")
+            .ok_or_else(|| format!("{name}: enemy '{}' needs a 'kinds' property", prop.name))?;
+        let kinds = enemies::parse_kinds(list).map_err(|e| format!("{name}: enemy '{}': {e}", prop.name))?;
+        let texture = assets
+            .enemy_texture(kinds[0].id)
+            .ok_or_else(|| format!("{name}: no picture for '{}'", kinds[0].id))?;
+        foes.push(Foe {
+            key,
+            kinds,
+            rect: Rect::from_center(Vec2::new(prop.pos.x, prop.pos.y - 8.0), FOE_SIZE),
+            sprite: Sprite::new(texture)
+                .with_pivot(Vec2::new(0.5, 1.0))
+                .with_scale(Vec2::new(2.0, 2.0))
+                .with_position(prop.pos),
+        });
+    }
+    Ok(Area { name: name.to_string(), map, objects, trees, trunks, npcs, pickups, foes })
 }
 
 /// The dialogue's wrapping for a window `window_width` pixels wide.
@@ -432,9 +495,11 @@ enum PauseAction {
     Close,
     Save,
     Load,
+    /// Use the item in this bag slot.
+    Use(usize),
 }
 
-fn draw_pause(renderer: &mut Renderer, pause: &Pause, inventory: &Inventory, db: &ItemDb) {
+fn draw_pause(renderer: &mut Renderer, pause: &Pause, inventory: &Inventory, db: &ItemDb, hero: &Hero) {
     let (w, h) = (renderer.width() as f32, renderer.height() as f32);
     let (pw, ph) = (440.0_f32.min(w - 20.0), 320.0_f32.min(h - 20.0));
     let rect = Rect::from_min_size(Vec2::new((w - pw) / 2.0, (h - ph) / 2.0), Vec2::new(pw, ph));
@@ -454,9 +519,20 @@ fn draw_pause(renderer: &mut Renderer, pause: &Pause, inventory: &Inventory, db:
                 renderer.draw_text(x + 8, y, &label, if selected { gold } else { Color::WHITE }, TEXT_SCALE);
                 y += LINE_HEIGHT + 4;
             }
+            let status = format!(
+                "{}  Lv {}  HP {}/{}  XP {}/{}",
+                hero.name,
+                hero.level(),
+                hero.hp(),
+                hero.max_hp(),
+                hero.xp(),
+                hero.xp_to_next()
+            );
+            renderer.draw_text(x, y + 12, &status, Color::new(0.8, 0.9, 1.0, 1.0), 1);
         }
         Screen::Items => {
-            renderer.draw_text(x, y, &format!("Items {}/{}", inventory.len(), inventory.capacity()), gold, TEXT_SCALE);
+            let title = format!("Items {}/{}   HP {}/{}", inventory.len(), inventory.capacity(), hero.hp(), hero.max_hp());
+            renderer.draw_text(x, y, &title, gold, TEXT_SCALE);
             y += 32;
             if inventory.is_empty() {
                 renderer.draw_text(x + 8, y, "(empty)", Color::WHITE, TEXT_SCALE);
@@ -492,7 +568,7 @@ fn draw_pause(renderer: &mut Renderer, pause: &Pause, inventory: &Inventory, db:
     }
     let hint = match pause.screen {
         Screen::Main => "W/S: choose   E: select   Tab: close",
-        Screen::Items => "W/S: choose   Tab: back",
+        Screen::Items => "W/S: choose   E: use   Tab: back",
     };
     renderer.draw_text(x, (rect.max.y - 14.0) as i32, hint, Color::new(0.6, 0.6, 0.6, 1.0), 1);
 }
@@ -515,6 +591,12 @@ struct RpgGame {
     pause: Option<Pause>,
     toast: Option<(String, f32)>, // a short message and the seconds it has left
     save_path: PathBuf,
+    hero: Hero,
+    defeated: HashSet<String>, // keys of enemies already beaten, across maps
+    battle: Option<BattleScreen>,
+    battle_foe: Option<String>, // key of the enemy being fought
+    flee_cooldown: f32,         // seconds before enemies can start another battle
+    rng: Rng,
 }
 
 impl RpgGame {
@@ -527,7 +609,7 @@ impl RpgGame {
             .with_scale(Vec2::new(2.0, 2.0));
 
         let assets = Assets::load();
-        let area = load_area(START_MAP, &assets, &HashSet::new()).expect("the bundled start map is valid");
+        let area = load_area(START_MAP, &assets, &HashSet::new(), &HashSet::new()).expect("the bundled start map is valid");
         let feet = area.objects.spawn(START_SPAWN).expect("the start map has a 'start' spawn");
         let pos = Vec2::new(feet.x, feet.y - FEET_OFFSET);
         Self {
@@ -548,6 +630,12 @@ impl RpgGame {
             pause: None,
             toast: None,
             save_path: PathBuf::from(SAVE_PATH),
+            hero: Hero::new(HERO_NAME),
+            defeated: HashSet::new(),
+            battle: None,
+            battle_foe: None,
+            flee_cooldown: 0.0,
+            rng: Rng::from_time(),
         }
     }
 
@@ -567,7 +655,7 @@ impl RpgGame {
     /// Switches to map `map` and puts the player at its spawn `spawn`. If the
     /// map or spawn doesn't exist the player stays where they are.
     fn enter(&mut self, map: &str, spawn: &str) -> Result<(), String> {
-        let area = load_area(map, &self.assets, &self.picked)?;
+        let area = load_area(map, &self.assets, &self.picked, &self.defeated)?;
         let feet = area
             .objects
             .spawn(spawn)
@@ -710,14 +798,20 @@ impl RpgGame {
                     }
                     if back {
                         pause.screen = Screen::Main;
+                        PauseAction::Nothing
+                    } else if confirm {
+                        pause.notice.clear();
+                        pause.items.selected().map_or(PauseAction::Nothing, PauseAction::Use)
+                    } else {
+                        PauseAction::Nothing
                     }
-                    PauseAction::Nothing
                 }
             }
         };
         match action {
             PauseAction::Nothing => {}
             PauseAction::Close => self.pause = None,
+            PauseAction::Use(slot) => self.use_item(slot),
             PauseAction::Save => {
                 let notice = match self.save_game(&self.save_path.clone()) {
                     Ok(()) => "Game saved.".to_string(),
@@ -738,6 +832,31 @@ impl RpgGame {
         }
     }
 
+    /// Uses the item in bag slot `slot` from the menu. Only healing items do
+    /// anything, and only when there is health to restore.
+    fn use_item(&mut self, slot: usize) {
+        let Some(id) = self.inventory.slots().get(slot).map(|s| s.item.clone()) else {
+            return;
+        };
+        let notice = match self.assets.db.get(&id) {
+            Some(def) if def.heal > 0 => {
+                if self.hero.hp() >= self.hero.max_hp() {
+                    "Your health is already full.".to_string()
+                } else {
+                    self.inventory.remove(&id, 1);
+                    let restored = self.hero.heal(def.heal);
+                    format!("{} restored {restored} HP.", def.name)
+                }
+            }
+            _ => "That can't be used here.".to_string(),
+        };
+        let bag_len = self.inventory.len();
+        if let Some(pause) = self.pause.as_mut() {
+            pause.items.set_len(bag_len);
+            pause.notice = notice;
+        }
+    }
+
     /// Everything worth keeping, as save data.
     fn to_save(&self) -> Result<SaveData, SaveError> {
         let mut data = SaveData::new();
@@ -747,6 +866,12 @@ impl RpgGame {
         data.set("facing", self.mover.facing().name())?;
         data.set("tips", self.tips)?;
         self.inventory.save_into(&mut data)?;
+        self.hero.save_into(&mut data)?;
+        let mut defeated: Vec<&String> = self.defeated.iter().collect();
+        defeated.sort();
+        for key in defeated {
+            data.set(&format!("defeated.{key}"), true)?;
+        }
         let mut picked: Vec<&String> = self.picked.iter().collect();
         picked.sort(); // the same game always writes the same file
         for key in picked {
@@ -767,7 +892,19 @@ impl RpgGame {
         let picked: HashSet<String> =
             data.keys_with_prefix("picked.").map(|k| k["picked.".len()..].to_string()).collect();
 
-        let area = load_area(&map, &self.assets, &picked).map_err(SaveError)?;
+        // Saves from before combat have no hero: start fresh rather than refuse them.
+        let hero = if data.get("hero.level").is_some() {
+            Hero::load_from(data, HERO_NAME)?
+        } else {
+            Hero::new(HERO_NAME)
+        };
+        if hero.hp() == 0 {
+            return Err(SaveError("'hero.hp' must be at least 1".into()));
+        }
+        let defeated: HashSet<String> =
+            data.keys_with_prefix("defeated.").map(|k| k["defeated.".len()..].to_string()).collect();
+
+        let area = load_area(&map, &self.assets, &picked, &defeated).map_err(SaveError)?;
         let body = Self::player_rect_at(pos);
         if area.map.overlaps_solid(body) || Self::area_blocks(&area, body) {
             return Err(SaveError("the saved position is inside a wall or object".into()));
@@ -780,6 +917,11 @@ impl RpgGame {
         self.tips = tips;
         self.inventory = inventory;
         self.picked = picked;
+        self.hero = hero;
+        self.defeated = defeated;
+        self.battle = None;
+        self.battle_foe = None;
+        self.flee_cooldown = FLEE_COOLDOWN; // a moment to look around after loading
         self.talk = None;
         self.pause = None;
         self.prompt_npc = None;
@@ -802,7 +944,8 @@ impl RpgGame {
     /// player is standing on one.
     fn step(&mut self, dt: f32) {
         self.prev_pos = self.pos;
-        let input = if self.talk.is_some() || self.pause.is_some() { Vec2::ZERO } else { self.input };
+        let frozen = self.talk.is_some() || self.pause.is_some() || self.battle.is_some();
+        let input = if frozen { Vec2::ZERO } else { self.input };
         let motion = self.mover.steer(input) * dt;
 
         let mut rect = Self::player_rect_at(self.pos);
@@ -818,9 +961,67 @@ impl RpgGame {
         self.pos = new_pos;
         self.collect_pickups();
 
+        if self.flee_cooldown > 0.0 {
+            self.flee_cooldown = (self.flee_cooldown - dt).max(0.0);
+        } else if !frozen {
+            let touching = self.area.foes.iter().position(|f| f.rect.intersects(Self::player_rect_at(self.pos)));
+            if let Some(i) = touching {
+                self.start_battle(i);
+                return; // no warping out of a fight that just began
+            }
+        }
+
         if let Some(warp) = self.area.objects.warp_at(rect).cloned() {
             if let Err(message) = self.enter(&warp.map, &warp.spawn) {
                 eprintln!("warp failed: {message}");
+            }
+        }
+    }
+
+    /// Begins a battle with the enemies of `foe` (an index into this map's foes).
+    fn start_battle(&mut self, foe: usize) {
+        let kinds = self.area.foes[foe].kinds.clone();
+        let seed = self.rng.next_u64();
+        match BattleScreen::new(&self.hero, kinds, seed) {
+            Ok(screen) => {
+                self.battle = Some(screen);
+                self.battle_foe = Some(self.area.foes[foe].key.clone());
+                self.prompt_npc = None;
+            }
+            Err(e) => {
+                eprintln!("battle could not start: {e}");
+                self.flee_cooldown = FLEE_COOLDOWN; // don't retry every frame
+            }
+        }
+    }
+
+    /// One frame of a battle. When it ends, its result is applied to the game.
+    fn update_battle(&mut self, dt: f32, keys: Keys) {
+        let Some(screen) = self.battle.as_mut() else {
+            return;
+        };
+        let Some(finish) = screen.update(dt, keys, &mut self.inventory, &self.assets.db) else {
+            return;
+        };
+        if let Some(screen) = self.battle.take() {
+            self.hero = screen.hero().clone();
+        }
+        let foe = self.battle_foe.take();
+        match finish {
+            Finish::Victory => {
+                if let Some(key) = foe {
+                    self.area.foes.retain(|f| f.key != key);
+                    self.defeated.insert(key);
+                }
+            }
+            Finish::Fled => self.flee_cooldown = FLEE_COOLDOWN,
+            Finish::Defeat => {
+                self.hero.restore_full();
+                if let Err(message) = self.enter(START_MAP, START_SPAWN) {
+                    eprintln!("could not return to the village: {message}");
+                }
+                self.flee_cooldown = FLEE_COOLDOWN;
+                self.show_toast("You wake up back in the village".to_string());
             }
         }
     }
@@ -874,7 +1075,9 @@ impl Game for RpgGame {
         let alpha = engine.alpha();
         let window_width = engine.renderer().map_or(800.0, |r| r.width() as f32);
 
-        if self.talk.is_some() {
+        if self.battle.is_some() {
+            self.update_battle(dt, Keys { confirm, back, up, down });
+        } else if self.talk.is_some() {
             self.update_talk(dt, confirm, up, down);
         } else if self.pause.is_some() {
             self.update_pause(confirm, back, up, down);
@@ -883,7 +1086,8 @@ impl Game for RpgGame {
         } else if confirm {
             self.start_talk(window_width);
         }
-        self.prompt_npc = if self.talk.is_none() && self.pause.is_none() { self.npc_in_front() } else { None };
+        let free = self.talk.is_none() && self.pause.is_none() && self.battle.is_none();
+        self.prompt_npc = if free { self.npc_in_front() } else { None };
         if let Some(toast) = self.toast.as_mut() {
             toast.1 -= dt;
         }
@@ -917,6 +1121,7 @@ impl Game for RpgGame {
             // lower things draw in front of higher ones.
             let mut drawables: Vec<&Sprite> = self.area.trees.iter().collect();
             drawables.extend(self.area.npcs.iter().map(|n| &n.sprite));
+            drawables.extend(self.area.foes.iter().map(|f| &f.sprite));
             drawables.push(&self.sprite);
             y_sort(&mut drawables, |s| s.position.y);
             for sprite in drawables {
@@ -932,7 +1137,15 @@ impl Game for RpgGame {
             }
 
             renderer.draw_text(10, 10, &self.area.name, Color::WHITE, 2);
-            let hud = format!("Tips: {}   Bag: {}/{}", self.tips, self.inventory.len(), self.inventory.capacity());
+            let hud = format!(
+                "Lv {}  HP {}/{}   Tips: {}   Bag: {}/{}",
+                self.hero.level(),
+                self.hero.hp(),
+                self.hero.max_hp(),
+                self.tips,
+                self.inventory.len(),
+                self.inventory.capacity()
+            );
             renderer.draw_text(10, 34, &hud, Color::new(1.0, 0.85, 0.3, 1.0), 1);
             let y = renderer.height() as i32 - 18;
             renderer.draw_text(10, y, "WASD: walk   E: talk   Tab: menu", Color::WHITE, 1);
@@ -945,7 +1158,10 @@ impl Game for RpgGame {
                 draw_dialogue(renderer, talk);
             }
             if let Some(pause) = &self.pause {
-                draw_pause(renderer, pause, &self.inventory, &self.assets.db);
+                draw_pause(renderer, pause, &self.inventory, &self.assets.db, &self.hero);
+            }
+            if let Some(battle) = &self.battle {
+                battle.draw(renderer); // covers the whole screen
             }
         }
     }
@@ -984,7 +1200,7 @@ mod tests {
     }
 
     fn load(name: &str, assets: &Assets) -> Result<Area, String> {
-        load_area(name, assets, &HashSet::new())
+        load_area(name, assets, &HashSet::new(), &HashSet::new())
     }
 
     /// A fresh game that saves to its own temporary file.
@@ -1401,6 +1617,264 @@ mod tests {
                 assert!(assets.db.get(&pickup.item).is_some());
                 assert!(pickup.qty >= 1);
             }
+        }
+    }
+
+    // ---- combat ----
+
+    const PRESS: Keys = Keys { confirm: true, back: false, up: false, down: false };
+
+    fn stand_on_foe(game: &mut RpgGame, name: &str) {
+        let key = format!("{}/{name}", game.area.name);
+        let foe = game.area.foes.iter().find(|f| f.key == key).expect("enemy exists");
+        game.pos = foe.rect.center();
+        game.prev_pos = game.pos;
+    }
+
+    /// Presses confirm (Attack, then whatever comes next) until the battle is over.
+    fn fight_on(game: &mut RpgGame) {
+        for _ in 0..400 {
+            if game.battle.is_none() {
+                return;
+            }
+            game.update_battle(0.0, PRESS);
+        }
+        panic!("the battle never ended");
+    }
+
+    #[test]
+    fn enemies_come_from_the_map() {
+        let game = RpgGame::new();
+        let keys: Vec<&str> = game.area.foes.iter().map(|f| f.key.as_str()).collect();
+        assert_eq!(keys, ["village/slime1", "village/pack1", "village/bat1"]);
+        let pack = &game.area.foes[1];
+        assert_eq!(pack.kinds.iter().map(|k| k.id).collect::<Vec<_>>(), ["slime", "bat"]);
+        assert!(load("cabin", &game.assets).unwrap().foes.is_empty());
+    }
+
+    #[test]
+    fn enemies_need_valid_names_and_kinds() {
+        let assets = assets();
+        let broken = |from: &str, to: &str| {
+            let text = MAPS[0].1.replace(from, to);
+            let tiled = TiledMap::from_json_str(&text).unwrap();
+            MapObjects::from_tiled(&tiled, SCALE).unwrap();
+            text
+        };
+        for (from, to, wanted) in [
+            ("\"value\": \"slime\"", "\"value\": \"dragon\"", "dragon"),
+            ("\"name\": \"slime1\"", "\"name\": \"Slime One\"", "an enemy"),
+        ] {
+            let text = broken(from, to);
+            let tiled = TiledMap::from_json_str(&text).unwrap();
+            let objects = MapObjects::from_tiled(&tiled, SCALE).unwrap();
+            // load_area reads the bundled text, so check the same rules directly.
+            let err = objects
+                .props_of("enemy")
+                .find_map(|p| {
+                    check_key_name("village", "an enemy", &p.name)
+                        .and_then(|_| enemies::parse_kinds(p.properties.get_str("kinds").unwrap_or("")).map(|_| ()))
+                        .err()
+                })
+                .expect("the edit should break an enemy");
+            assert!(err.contains(wanted), "{err}");
+        }
+        assert!(load("village", &assets).is_ok());
+    }
+
+    #[test]
+    fn touching_an_enemy_starts_a_battle_and_freezes_the_player() {
+        let mut game = RpgGame::new();
+        stand_on_foe(&mut game, "slime1");
+        game.step(1.0 / 60.0);
+        assert!(game.battle.is_some());
+        assert_eq!(game.battle_foe.as_deref(), Some("village/slime1"));
+        let before = game.pos;
+        settle(&mut game, Vec2::new(1.0, 0.0), 30);
+        assert_eq!(game.pos, before, "no walking mid-battle");
+    }
+
+    #[test]
+    fn walking_up_to_an_enemy_starts_a_battle() {
+        let mut game = RpgGame::new();
+        let foe = game.area.foes[0].rect.center();
+        game.pos = Vec2::new(foe.x - 90.0, foe.y);
+        game.prev_pos = game.pos;
+        settle(&mut game, Vec2::new(1.0, 0.0), 120);
+        assert!(game.battle.is_some(), "the hero walked into it");
+    }
+
+    #[test]
+    fn winning_removes_the_enemy_for_good_and_gives_xp() {
+        let mut game = RpgGame::new();
+        game.rng = Rng::new(42);
+        stand_on_foe(&mut game, "slime1");
+        game.step(1.0 / 60.0);
+        fight_on(&mut game);
+        assert!(game.area.foes.iter().all(|f| f.key != "village/slime1"));
+        assert!(game.defeated.contains("village/slime1"));
+        assert_eq!(game.hero.xp(), 6, "a slime is worth 6 XP");
+        assert!(game.hero.hp() >= 1);
+        game.enter("cabin", "door").unwrap();
+        game.enter("village", "start").unwrap();
+        assert!(game.area.foes.iter().all(|f| f.key != "village/slime1"), "still gone after a map change");
+        assert_eq!(game.area.foes.len(), 2);
+    }
+
+    #[test]
+    fn losing_sends_the_hero_home_at_full_health() {
+        let mut game = RpgGame::new();
+        game.rng = Rng::new(7);
+        game.hero.set_hp(1);
+        stand_on_foe(&mut game, "pack1");
+        game.step(1.0 / 60.0);
+        fight_on(&mut game);
+        assert_eq!(game.hero.hp(), game.hero.max_hp());
+        assert_eq!(game.area.name, START_MAP);
+        assert_eq!(game.pos, body_at_spawn(&game, START_SPAWN));
+        assert!(game.area.foes.iter().any(|f| f.key == "village/pack1"), "the enemies are still there");
+        assert!(game.defeated.is_empty());
+        assert!(game.toast.is_some());
+        game.step(1.0 / 60.0);
+        assert!(game.battle.is_none(), "no ambush on waking up");
+    }
+
+    #[test]
+    fn running_away_leaves_a_moment_before_the_enemy_can_start_another_fight() {
+        let mut game = RpgGame::new();
+        game.flee_cooldown = FLEE_COOLDOWN;
+        stand_on_foe(&mut game, "bat1");
+        game.step(1.0 / 60.0);
+        assert!(game.battle.is_none(), "the cooldown protects the hero");
+        for _ in 0..(FLEE_COOLDOWN * 60.0) as usize + 5 {
+            game.step(1.0 / 60.0);
+        }
+        assert!(game.battle.is_some(), "after the cooldown it attacks again");
+    }
+
+    #[test]
+    fn the_pause_menu_cannot_open_during_a_battle() {
+        let mut game = RpgGame::new();
+        stand_on_foe(&mut game, "slime1");
+        game.step(1.0 / 60.0);
+        game.update_battle(0.0, Keys { back: true, ..Keys::default() });
+        assert!(game.pause.is_none());
+        assert!(game.battle.is_some());
+    }
+
+    #[test]
+    fn potions_used_in_battle_leave_the_bag() {
+        let mut game = RpgGame::new();
+        game.inventory.add(&items::item_db(), "potion", 1).unwrap();
+        game.hero.set_hp(4);
+        stand_on_foe(&mut game, "slime1");
+        game.step(1.0 / 60.0);
+        let down = Keys { down: true, ..Keys::default() };
+        game.update_battle(0.0, down);
+        game.update_battle(0.0, down); // Item
+        game.update_battle(0.0, PRESS); // open the list
+        game.update_battle(0.0, PRESS); // drink
+        assert_eq!(game.inventory.count("potion"), 0);
+    }
+
+    #[test]
+    fn healing_from_the_pause_menu_works_and_never_wastes_items() {
+        let mut game = RpgGame::new();
+        let db = items::item_db();
+        game.inventory.add(&db, "potion", 2).unwrap();
+        game.inventory.add(&db, "old_key", 1).unwrap();
+        game.hero.set_hp(5);
+        game.open_pause();
+        game.update_pause(true, false, false, false); // Items; the potion is selected
+        game.update_pause(true, false, false, false); // use it
+        assert_eq!(game.hero.hp(), 20, "a potion heals 20 but only up to the maximum");
+        assert_eq!(game.inventory.count("potion"), 1);
+        assert_eq!(game.pause.as_ref().unwrap().notice, "Potion restored 15 HP.");
+
+        game.update_pause(true, false, false, false); // full health: not wasted
+        assert_eq!(game.inventory.count("potion"), 1);
+        assert!(game.pause.as_ref().unwrap().notice.contains("already full"));
+
+        game.hero.set_hp(1);
+        game.update_pause(false, false, false, true); // the key
+        game.update_pause(true, false, false, false);
+        assert!(game.pause.as_ref().unwrap().notice.contains("can't be used"));
+        assert_eq!(game.inventory.count("old_key"), 1);
+        assert_eq!(game.hero.hp(), 1);
+    }
+
+    #[test]
+    fn using_the_last_item_shrinks_the_menu_list() {
+        let mut game = RpgGame::new();
+        game.inventory.add(&items::item_db(), "apple", 1).unwrap();
+        game.hero.set_hp(3);
+        game.open_pause();
+        game.update_pause(true, false, false, false);
+        game.update_pause(true, false, false, false);
+        assert!(game.inventory.is_empty());
+        assert_eq!(game.pause.as_ref().unwrap().items.len(), 0);
+        game.update_pause(true, false, false, false); // confirming an empty list is harmless
+        assert_eq!(game.hero.hp(), 8);
+    }
+
+    #[test]
+    fn hero_and_defeated_enemies_survive_a_save() {
+        let mut game = game_with_save_file("combat");
+        game.hero.gain_xp(10);
+        game.hero.set_hp(7);
+        game.defeated.insert("village/slime1".to_string());
+        game.area.foes.retain(|f| f.key != "village/slime1");
+        game.save_game(&game.save_path.clone()).unwrap();
+
+        let mut fresh = RpgGame::new();
+        fresh.load_game(&game.save_path).unwrap();
+        assert_eq!(fresh.hero, game.hero);
+        assert_eq!(fresh.hero.level(), 2);
+        assert!(fresh.defeated.contains("village/slime1"));
+        assert!(fresh.area.foes.iter().all(|f| f.key != "village/slime1"));
+        assert_eq!(fresh.area.foes.len(), 2);
+        cleanup(&game);
+    }
+
+    #[test]
+    fn loading_clears_a_battle_in_progress() {
+        let mut game = game_with_save_file("midbattle");
+        game.save_game(&game.save_path.clone()).unwrap();
+        stand_on_foe(&mut game, "slime1");
+        game.step(1.0 / 60.0);
+        assert!(game.battle.is_some());
+        game.load_game(&game.save_path.clone()).unwrap();
+        assert!(game.battle.is_none() && game.battle_foe.is_none());
+        game.step(1.0 / 60.0);
+        assert!(game.battle.is_none(), "a moment of peace after loading");
+        cleanup(&game);
+    }
+
+    #[test]
+    fn saves_from_before_combat_still_load_with_a_fresh_hero() {
+        let mut game = RpgGame::new();
+        let old: String = game
+            .to_save()
+            .unwrap()
+            .to_text()
+            .lines()
+            .filter(|l| !l.starts_with("hero.") && !l.starts_with("defeated."))
+            .map(|l| format!("{l}\n"))
+            .collect();
+        game.hero.gain_xp(10);
+        game.apply_save(&SaveData::from_text(&old).unwrap()).unwrap();
+        assert_eq!(game.hero, Hero::new(HERO_NAME));
+    }
+
+    #[test]
+    fn bad_hero_data_is_refused_and_changes_nothing() {
+        let mut game = RpgGame::new();
+        let before = game.to_save().unwrap();
+        for (key, value) in [("hero.level", "99"), ("hero.hp", "0"), ("hero.hp", "500"), ("hero.xp", "9999"), ("hero.level", "x")] {
+            let mut data = game.to_save().unwrap();
+            data.set(key, value).unwrap();
+            assert!(game.apply_save(&data).is_err(), "{key}={value}");
+            assert_eq!(game.to_save().unwrap(), before);
         }
     }
 }

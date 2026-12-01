@@ -10,7 +10,7 @@
  "tilewidth": 16,
  "tileheight": 16,
  "nextlayerid": 3,
- "nextobjectid": 300,
+ "nextobjectid": 303,
  "tilesets": [
   {
    "firstgid": 1,
@@ -384,6 +384,66 @@
        "name": "qty",
        "type": "int",
        "value": 1
+      }
+     ]
+    },
+    {
+     "id": 300,
+     "name": "slime1",
+     "type": "enemy",
+     "class": "enemy",
+     "x": 440,
+     "y": 200,
+     "width": 0,
+     "height": 0,
+     "point": true,
+     "rotation": 0,
+     "visible": true,
+     "properties": [
+      {
+       "name": "kinds",
+       "type": "string",
+       "value": "slime"
+      }
+     ]
+    },
+    {
+     "id": 301,
+     "name": "pack1",
+     "type": "enemy",
+     "class": "enemy",
+     "x": 520,
+     "y": 400,
+     "width": 0,
+     "height": 0,
+     "point": true,
+     "rotation": 0,
+     "visible": true,
+     "properties": [
+      {
+       "name": "kinds",
+       "type": "string",
+       "value": "slime,bat"
+      }
+     ]
+    },
+    {
+     "id": 302,
+     "name": "bat1",
+     "type": "enemy",
+     "class": "enemy",
+     "x": 80,
+     "y": 400,
+     "width": 0,
+     "height": 0,
+     "point": true,
+     "rotation": 0,
+     "visible": true,
+     "properties": [
+      {
+       "name": "kinds",
+       "type": "string",
+       "value": "bat"
       }
      ]
     }

@@ -6,8 +6,8 @@ use engine_rpg::{ItemDb, ItemDef};
 
 pub fn item_db() -> ItemDb {
     ItemDb::new(vec![
-        ItemDef::new("apple", "Apple", "A crisp red apple.").with_max_stack(9).with_icon(0),
-        ItemDef::new("potion", "Potion", "Smells faintly of mint.").with_max_stack(5).with_icon(1),
+        ItemDef::new("apple", "Apple", "A crisp red apple.").with_max_stack(9).with_icon(0).with_heal(5),
+        ItemDef::new("potion", "Potion", "Smells faintly of mint.").with_max_stack(5).with_icon(1).with_heal(20),
         ItemDef::new("old_key", "Old Key", "Opens something, somewhere.").with_max_stack(1).with_icon(2),
     ])
     .expect("the item definitions are valid")
