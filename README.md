@@ -14,7 +14,7 @@ The engine is built with a modular crate structure:
 - **engine-input**: Keyboard, mouse, and input mapping system
 - **engine-audio**: Sound loading and playback using rodio (temporarily disabled due to build issues)
 - **engine-tiled**: Reads maps saved from the [Tiled](https://www.mapeditor.org/) editor as JSON (no dependencies): tile layers, object layers, custom properties, `solid` tiles
-- **engine-rpg**: Top-down RPG building blocks: four-way `Direction`, `TopDownMover` (input to velocity, facing, idle/walk clip names), `y_sort`, `MapObjects` (spawn points, warps and props from a Tiled map), `wrap_text`, branching `Script`/`Conversation` dialogue with a typewriter effect, `find_interaction` (talk to what's in front of you), `ItemDb`/`Inventory` (stacking items with a fixed number of slots), `ListMenu` (cursor and scrolling for menus) and `SaveData` (readable `key=value` save files)
+- **engine-rpg**: Top-down RPG building blocks: four-way `Direction`, `TopDownMover` (input to velocity, facing, idle/walk clip names), `y_sort`, `MapObjects` (spawn points, warps and props from a Tiled map), `wrap_text`, branching `Script`/`Conversation` dialogue with a typewriter effect, `find_interaction` (talk to what's in front of you), `ItemDb`/`Inventory` (stacking items with a fixed number of slots), `ListMenu` (cursor and scrolling for menus), `SaveData` (readable `key=value` save files), and turn-based combat: `Battle` (rounds, speed order, crits, defend, run), `Hero` (levels and XP) and a seedable `Rng`
 - **engine-ui**: UI elements (buttons, labels, panels) with layout and interaction
 - **engine**: Main engine loop with winit window integration
 
@@ -132,6 +132,25 @@ let save = SaveData::load_from_file("savegame.txt")?;  // strict: a damaged file
 let bag = Inventory::load_from(&save, &db)?;           // every stack is checked against the item list
 ```
 Save files are plain text (`fire-opal-save 1`, then one `key=value` per line). In `examples/rpg`, Tab opens the menu; objects with Class `pickup` (properties `item`, `qty`) lie on the ground and are collected by walking over them.
+
+### Turn-based combat
+```rust
+let hero = Hero::new("Hero");                          // level 1: 20 HP, 6 attack, 2 defense, 5 speed
+let foes = vec![("Slime".to_string(), Stats::new(10, 4, 0, 3), 6)];   // name, stats, XP reward
+let mut battle = Battle::new("Hero", hero.stats(), foes, Rng::new(42))?;
+
+let events = battle.submit(Action::Attack { target: 0 })?;   // plays one whole round
+for e in &events { println!("{}", e.text()); }               // "Hero hits Slime for 6!" ...
+// each event also carries everyone's HP right after it, so a screen can animate the bars
+
+match battle.outcome() {
+    Some(Outcome::Victory { xp }) => { let levels = hero.gain_xp(xp); }
+    Some(Outcome::Defeat) | Some(Outcome::Fled) | None => {}
+}
+```
+Everyone acts once per round, fastest first (the hero wins ties). Actions are `Attack`, `Defend` (half damage until your next turn), `Heal` (the game removes the item) and `Run` (easier when you are faster). The same seed always plays out the same way, which is what makes the rules testable.
+
+In `examples/rpg`, objects with Class `enemy` and a `kinds` property (for example `slime,bat`, up to four) stand in the map; walking into one starts a battle. Winning removes it for good and gives XP, running leaves you alone for a couple of seconds, and losing wakes you in the village at full health. Potions and apples heal from the menu (Tab, Items, E) or in battle. Level, XP, HP and beaten enemies are saved; older save files without them still load. Add your own enemy kinds in `examples/rpg/src/enemies.rs`.
 
 ### UI
 - UI elements: Panels, Buttons, Labels (with rendered text, `text_scale`, centered button text)
