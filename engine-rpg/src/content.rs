@@ -17,6 +17,9 @@
 //! { "palette": { "g": "#59cc59" },
 //!   "enemies": [ { "id": "slime", "name": "Slime", "hp": 10, "attack": 4, "defense": 0,
 //!                  "speed": 3, "xp": 6, "art": ["....", "..g.", ".gg.", "...."] } ] }
+//! { "skills": [ { "id": "farming", "name": "Farming", "max_level": 10,
+//!                  "perk": { "what": "harvest", "levels": [5, 10] },
+//!                  "xp": { "till": 1, "harvest": 4 } } ] }
 //! { "shops": [ { "id": "general", "name": "General Store",
 //!                "listings": [ { "item": "potion", "price": 40, "seasons": ["spring"] } ],
 //!                "hours": { "open": "08:00", "close": "18:00", "closed": ["sunday"] } } ] }
@@ -30,6 +33,7 @@ use crate::calendar::{Season, Weekday};
 use crate::combat::{Ability, AbilityKind};
 use crate::farm::{CropDb, CropDef};
 use crate::inventory::{ItemDb, ItemDef};
+use crate::skills::{SkillDb, SkillDef};
 use crate::shop::{Hours, Listing, Shop};
 use crate::creature::{SpeciesDb, SpeciesDef};
 
@@ -418,6 +422,43 @@ impl ShopDb {
     }
 }
 
+/// Skills: `{ "skills": [ {id, name, max_level?, perk?: {what, levels}, xp?: {action: amount}} ] }`.
+pub fn parse_skills(text: &str) -> Result<SkillDb> {
+    let file = "skills.json";
+    let root = parse_json(file, text)?;
+    let mut defs = Vec::new();
+    for (i, v) in root_list(file, &root, "skills")?.iter().enumerate() {
+        let place = format!("{file}, skill {}", i + 1);
+        let o = Obj::new(v, place.clone(), &["id", "name", "max_level", "perk", "xp"])?;
+        let id = o.str("id")?;
+        let o = Obj { value: o.value, place: format!("{place} '{id}'") };
+        let mut def = SkillDef::new(&id, &o.str("name")?);
+        if let Some(max) = o.opt_u32("max_level")? {
+            def = def.with_max_level(max);
+        }
+        if let Some(p) = o.value.get("perk") {
+            let po = Obj::new(p, format!("{}, perk", o.place), &["what", "levels"])?;
+            let list = po.array("levels")?;
+            let mut levels = Vec::new();
+            for l in list {
+                levels.push(l.as_u32().ok_or_else(|| ContentError(format!("{}: 'levels' must be whole numbers", po.place)))?);
+            }
+            def = def.with_perk(&po.str("what")?, &levels);
+        }
+        if let Some(x) = o.value.get("xp") {
+            let Value::Object(pairs) = x else {
+                return fail(format!("{}: 'xp' must be an object of action: amount", o.place));
+            };
+            for (action, amount) in pairs {
+                let amount = amount.as_u32().ok_or_else(|| ContentError(format!("{}: xp for '{action}' must be a whole number, 0 or more", o.place)))?;
+                def = def.with_xp(action, amount);
+            }
+        }
+        defs.push(def);
+    }
+    SkillDb::new(defs).map_err(|e| ContentError(format!("{file}: {e}")))
+}
+
 /// Shops: `{ "shops": [ {id, name, listings: [ {item, price, seasons?} ], hours?} ] }`,
 /// where `hours` is `{open, close, closed?}` (24-hour times, weekday names).
 /// Listed items are checked against `items`.
@@ -578,6 +619,40 @@ mod tests {
         // The rock can't fight, so it can't have a special move.
         let rock = SPECIES.replace("\"product\":\"jelly\"}\n", "\"product\":\"jelly\",\"ability\":{\"name\":\"X\",\"kind\":\"heal\",\"amount\":5,\"cooldown\":2}}\n");
         assert!(err(parse_species(&rock, &items)).contains("has an ability but cannot fight"));
+    }
+
+    const SKILLS: &str = r#"{"skills":[
+        {"id":"farming","name":"Farming","max_level":10,
+         "perk":{"what":"harvest","levels":[5,10]},
+         "xp":{"till":1,"harvest":4}},
+        {"id":"fishing","name":"Fishing"}
+    ]}"#;
+
+    #[test]
+    fn skills_are_read_with_perks_and_rewards() {
+        let db = parse_skills(SKILLS).unwrap();
+        let f = db.get("farming").unwrap();
+        assert_eq!((f.max_level, f.bonus(5), f.bonus(10), f.xp_for("harvest")), (10, 1, 2, Some(4)));
+        let fish = db.get("fishing").unwrap();
+        assert_eq!((fish.max_level, fish.perk.is_none(), fish.xp.len()), (10, true, 0), "perks, rewards and levels are optional");
+    }
+
+    #[test]
+    fn skill_mistakes_are_reported() {
+        let e = |from: &str, to: &str| err(parse_skills(&SKILLS.replace(from, to)));
+        assert!(e("\"levels\":[5,10]", "\"levels\":[10,5]").contains("must rise"));
+        assert!(e("\"levels\":[5,10]", "\"levels\":[5,11]").contains("between 2 and"));
+        assert!(e("\"levels\":[5,10]", "\"levels\":[\"five\"]").contains("must be whole numbers"));
+        assert!(e("\"levels\":[5,10]", "\"lvls\":[5]").contains("unknown field 'lvls'"));
+        assert!(e("\"what\":\"harvest\",", "").contains("missing 'what'"));
+        assert!(e("\"till\":1", "\"till\":-1").contains("xp for 'till' must be a whole number"));
+        assert!(e("\"till\":1", "\"till\":1,\"till\":2").contains("listed twice"));
+        assert!(e("\"xp\":{\"till\":1,\"harvest\":4}", "\"xp\":[1]").contains("'xp' must be an object"));
+        assert!(e("\"max_level\":10", "\"max_level\":1").contains("maximum level"));
+        assert!(e("\"id\":\"fishing\"", "\"id\":\"farming\"").contains("two skills are called 'farming'"));
+        assert!(e("\"Farming\"", "7").contains("'name' must be text"));
+        assert!(e("\"name\":\"Farming\",", "").contains("missing 'name'"));
+        assert!(e("\"skills\"", "\"skils\"").contains("skills"));
     }
 
     const SHOPS: &str = r#"{"shops":[
