@@ -1,7 +1,7 @@
 use std::fmt;
 
 use engine_core::{Rect, Vec2};
-use engine_tiled::{MapObject, TiledMap};
+use engine_tiled::{MapObject, Properties, TiledMap};
 
 /// A named place the player can appear: `anchor` is where their feet go.
 #[derive(Debug, Clone, PartialEq)]
@@ -27,6 +27,8 @@ pub struct Prop {
     pub name: String,
     /// Where it stands (see `MapObject::anchor`).
     pub pos: Vec2,
+    /// The object's custom properties from Tiled (e.g. an NPC's `text`).
+    pub properties: Properties,
 }
 
 /// The gameplay objects of one map, in world units.
@@ -104,7 +106,12 @@ impl MapObjects {
                             spawn: o.properties.get_str("spawn").unwrap_or("start").to_string(),
                         });
                     }
-                    kind => out.props.push(Prop { kind: kind.to_string(), name: o.name.clone(), pos }),
+                    kind => out.props.push(Prop {
+                        kind: kind.to_string(),
+                        name: o.name.clone(),
+                        pos,
+                        properties: o.properties.clone(),
+                    }),
                 }
             }
         }
@@ -158,6 +165,17 @@ mod tests {
         assert_eq!(trees.len(), 1);
         assert_eq!(trees[0].pos, Vec2::new(80.0, 96.0));
         assert_eq!(o.props_of("chest").count(), 0);
+    }
+
+    #[test]
+    fn props_keep_their_properties() {
+        let npc = r#"{"id":7,"name":"Elder","type":"npc","x":8,"y":16,"point":true,
+            "properties":[{"name":"text","type":"string","value":"Hello"}]}"#;
+        let o = MapObjects::from_tiled(&map_with(npc), 2.0).unwrap();
+        let elder = o.props_of("npc").next().unwrap();
+        assert_eq!(elder.name, "Elder");
+        assert_eq!(elder.properties.get_str("text"), Some("Hello"));
+        assert_eq!(elder.pos, Vec2::new(16.0, 32.0));
     }
 
     #[test]

@@ -14,7 +14,7 @@ The engine is built with a modular crate structure:
 - **engine-input**: Keyboard, mouse, and input mapping system
 - **engine-audio**: Sound loading and playback using rodio (temporarily disabled due to build issues)
 - **engine-tiled**: Reads maps saved from the [Tiled](https://www.mapeditor.org/) editor as JSON (no dependencies): tile layers, object layers, custom properties, `solid` tiles
-- **engine-rpg**: Top-down RPG building blocks: four-way `Direction`, `TopDownMover` (input to velocity, facing, idle/walk clip names), `y_sort`, and `MapObjects` (spawn points, warps and props from a Tiled map)
+- **engine-rpg**: Top-down RPG building blocks: four-way `Direction`, `TopDownMover` (input to velocity, facing, idle/walk clip names), `y_sort`, `MapObjects` (spawn points, warps and props from a Tiled map), `wrap_text`, branching `Script`/`Conversation` dialogue with a typewriter effect, and `find_interaction` (talk to what's in front of you)
 - **engine-ui**: UI elements (buttons, labels, panels) with layout and interaction
 - **engine**: Main engine loop with winit window integration
 
@@ -97,6 +97,23 @@ if let Some(warp) = objects.warp_at(player_rect) { /* load warp.map, appear at w
 ```
 In Tiled: tick the boolean tile property `solid` on tiles that block movement; give objects a Class (`spawn`; `warp` with string properties `map` and optional `spawn`); save as JSON with the tile layer format set to CSV and the tileset embedded. Hidden tile layers still collide, so a hidden collision layer works. Unsupported features are reported as errors, not skipped. See `examples/rpg/assets`.
 
+### Dialogue and NPCs
+```rust
+let script = Script::new(vec![
+    Node::say("hello", "Hermit", "Care for some advice?")
+        .choice("Yes please", Some("advice")).choice("No thanks", None),
+    Node::say("advice", "Hermit", "Trust no tree.").with_event("tip"),
+])?;                                   // or Script::from_pages("Elder", text): pages split at blank lines
+let mut talk = Conversation::start(script, |s| wrap_text(s, 700.0, |t| measure_text(t, 2).0 as f32));
+talk.update(dt);                       // typewriter
+talk.advance();                        // confirm key: finish typing, then next page / chosen branch
+talk.select_next();                    // choice cursor
+// draw talk.speaker(), talk.visible_lines(), talk.choices(), talk.selected(); stop at talk.is_finished()
+for event in talk.take_events() { /* "tip" ... */ }
+let who = find_interaction(player_rect, facing, 14.0, &npc_rects);   // index of the NPC in front
+```
+In Tiled, an object with Class `npc` and a string property `text` (blank line = new page) becomes a talking NPC in `examples/rpg`.
+
 ### UI
 - UI elements: Panels, Buttons, Labels (with rendered text, `text_scale`, centered button text)
 - Hover and click state detection
@@ -140,7 +157,7 @@ The engine is functionally complete with:
 - ✅ Tilemaps (layers, tileset atlases, tile collision, camera culling)
 - ✅ Sprites (sprite sheets, animation, pivots, flips, rotation, tint)
 
-Not done yet: world-space (camera-transformed) text, and clipping text to its widget.
+Not done yet: world-space (camera-transformed) text (the RPG example converts positions with `camera.world_to_screen`), and clipping text to its widget.
 
 ## Example Game
 
