@@ -17,16 +17,17 @@ mod tests {
     use crate::{enemies, items::item_db};
 
     #[test]
-    fn every_tameable_enemy_is_a_species_and_every_species_an_enemy() {
+    fn every_species_is_an_enemy_and_its_tameness_carries_over() {
         let items = item_db();
         let db = species_db(&items);
-        for kind in [&enemies::SLIME, &enemies::BAT] {
-            let species = db.get(kind.id).unwrap_or_else(|| panic!("{} has no species", kind.id));
-            assert!(
-                (species.tameness - kind.tameness).abs() < 1e-6,
-                "{}: species and enemy disagree on tameness",
-                kind.id
-            );
+        for kind in enemies::all() {
+            match db.get(kind.id) {
+                Some(species) => assert!((species.tameness - kind.tameness).abs() < 1e-6, "{}: tameness differs", kind.id),
+                None => assert_eq!(kind.tameness, 0.0, "{} has no species, so it can't be tamed", kind.id),
+            }
+        }
+        for id in ["slime", "bat"] {
+            assert!(enemies::kind(id).is_some(), "species '{id}' needs an enemy to be tamed from");
         }
     }
 

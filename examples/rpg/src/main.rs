@@ -257,7 +257,7 @@ impl Assets {
             tree_texture: Arc::new(make_tree_texture()),
             npc_sheet: make_character_sheet(NPC_SHIRT),
             item_sheet: items::make_item_sheet(),
-            enemy_textures: enemies::ALL.iter().map(|k| (k.id, Arc::new(enemies::make_texture(k)))).collect(),
+            enemy_textures: enemies::all().iter().map(|k| (k.id, Arc::new(enemies::make_texture(k)))).collect(),
             db: items::item_db(),
         }
     }

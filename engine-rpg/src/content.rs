@@ -14,6 +14,9 @@
 //! { "species": [ { "id": "slime", "name": "Slime", "tameness": 0.7,
 //!                  "favorite": "apple", "product": "slime_jelly",
 //!                  "fighter": { "hp": 14, "attack": 4, "defense": 0, "speed": 3 } } ] }
+//! { "palette": { "g": "#59cc59" },
+//!   "enemies": [ { "id": "slime", "name": "Slime", "hp": 10, "attack": 4, "defense": 0,
+//!                  "speed": 3, "xp": 6, "art": ["....", "..g.", ".gg.", "...."] } ] }
 //! { "shops": [ { "id": "general", "name": "General Store",
 //!                "listings": [ { "item": "potion", "price": 40, "seasons": ["spring"] } ] } ] }
 //! ```
@@ -207,6 +210,134 @@ pub fn parse_species(text: &str, items: &ItemDb) -> Result<SpeciesDb> {
     SpeciesDb::new(items, species).map_err(|e| ContentError(format!("{file}: {e}")))
 }
 
+/// A kind of enemy as written in the data file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EnemyDef {
+    pub id: String,
+    pub name: String,
+    pub max_hp: u32,
+    pub attack: u32,
+    pub defense: u32,
+    pub speed: u32,
+    /// XP for defeating one.
+    pub xp: u32,
+    /// Square text art: `.` is empty, any other character is a palette colour.
+    pub art: Vec<String>,
+}
+
+/// The enemies and the colours their art is drawn in.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EnemyData {
+    /// Art character to `[red, green, blue]`.
+    pub palette: Vec<(char, [u8; 3])>,
+    pub enemies: Vec<EnemyDef>,
+}
+
+impl EnemyData {
+    pub fn get(&self, id: &str) -> Option<&EnemyDef> {
+        self.enemies.iter().find(|e| e.id == id)
+    }
+
+    pub fn colour(&self, c: char) -> Option<[u8; 3]> {
+        self.palette.iter().find(|(k, _)| *k == c).map(|(_, rgb)| *rgb)
+    }
+}
+
+fn parse_hex(place: &str, text: &str) -> Result<[u8; 3]> {
+    let digits = text.strip_prefix('#').filter(|d| d.len() == 6 && d.chars().all(|c| c.is_ascii_hexdigit()));
+    let Some(d) = digits else {
+        return fail(format!("{place}: '{text}' is not a colour like \"#59cc59\""));
+    };
+    let byte = |i: usize| u8::from_str_radix(&d[i..i + 2], 16).expect("checked hex digits");
+    Ok([byte(0), byte(2), byte(4)])
+}
+
+/// Enemies: `{ "palette": { "g": "#rrggbb", ... }, "enemies": [ {id, name, hp, attack,
+/// defense, speed, xp, art: [rows]} ] }`. The art must be square and use only
+/// `.` and palette characters, and every enemy's art must be the same size.
+pub fn parse_enemies(text: &str) -> Result<EnemyData> {
+    let file = "enemies.json";
+    let root = parse_json(file, text)?;
+    let top = Obj::new(&root, file.to_string(), &["palette", "enemies"])?;
+
+    let Some(Value::Object(pairs)) = root.get("palette") else {
+        return fail(format!("{file}: missing a 'palette' object"));
+    };
+    let mut palette: Vec<(char, [u8; 3])> = Vec::new();
+    for (key, value) in pairs {
+        let mut chars = key.chars();
+        let (Some(c), None) = (chars.next(), chars.next()) else {
+            return fail(format!("{file}: palette key '{key}' must be a single character"));
+        };
+        if c == '.' || c.is_whitespace() {
+            return fail(format!("{file}: palette key '{key}' can't be used ('.' means empty)"));
+        }
+        if palette.iter().any(|(k, _)| *k == c) {
+            return fail(format!("{file}: palette colour '{key}' is listed twice"));
+        }
+        let hex = value.as_str().ok_or_else(|| ContentError(format!("{file}: palette colour '{key}' must be text")))?;
+        palette.push((c, parse_hex(&format!("{file}, palette '{key}'"), hex)?));
+    }
+
+    let mut enemies: Vec<EnemyDef> = Vec::new();
+    for (i, v) in top.array("enemies")?.iter().enumerate() {
+        let place = format!("{file}, enemy {}", i + 1);
+        let o = Obj::new(v, place.clone(), &["id", "name", "hp", "attack", "defense", "speed", "xp", "art"])?;
+        let id = o.str("id")?;
+        let o = Obj { value: o.value, place: format!("{place} '{id}'") };
+        if id.is_empty() || !id.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_') {
+            return fail(format!("{}: the id must be lowercase letters, digits and '_'", o.place));
+        }
+        if enemies.iter().any(|e| e.id == id) {
+            return fail(format!("{}: two enemies are called '{id}'", o.place));
+        }
+        let max_hp = o.u32("hp", None)?;
+        if max_hp == 0 {
+            return fail(format!("{}: 'hp' must be at least 1", o.place));
+        }
+        let mut art = Vec::new();
+        for row in o.array("art")? {
+            art.push(row.as_str().ok_or_else(|| ContentError(format!("{}: 'art' must be a list of text rows", o.place)))?.to_string());
+        }
+        let size = art.len();
+        if size == 0 {
+            return fail(format!("{}: 'art' has no rows", o.place));
+        }
+        for (y, row) in art.iter().enumerate() {
+            let width = row.chars().count();
+            if width != size {
+                return fail(format!("{}: art row {} is {width} wide but there are {size} rows (the art must be square)", o.place, y + 1));
+            }
+            if let Some(c) = row.chars().find(|&c| c != '.' && !palette.iter().any(|(k, _)| *k == c)) {
+                return fail(format!("{}: art row {} uses '{c}', which is not in the palette", o.place, y + 1));
+            }
+        }
+        if art.iter().all(|r| r.chars().all(|c| c == '.')) {
+            return fail(format!("{}: the art is empty (nothing would be drawn)", o.place));
+        }
+        enemies.push(EnemyDef {
+            id,
+            name: o.str("name")?,
+            max_hp,
+            attack: o.u32("attack", None)?,
+            defense: o.u32("defense", None)?,
+            speed: o.u32("speed", None)?,
+            xp: o.u32("xp", None)?,
+            art,
+        });
+    }
+    if let Some(first) = enemies.first() {
+        let size = first.art.len();
+        if let Some(odd) = enemies.iter().find(|e| e.art.len() != size) {
+            return fail(format!(
+                "{file}: '{}' has {0}x{0} art but '{}' has {size}x{size}; all enemies must use the same size",
+                odd.id, first.id
+            ));
+        }
+    }
+    Ok(EnemyData { palette, enemies })
+}
+
 /// Every shop in the game, by id.
 #[derive(Debug, Clone)]
 pub struct ShopDb {
@@ -384,5 +515,50 @@ mod tests {
         assert!(err(parse_shops(&SHOPS.replace("\"price\":8", "\"prise\":1"), &items)).contains("unknown field"));
         assert!(err(parse_shops(&SHOPS.replace("[\"spring\"]", "[\"monsoon\"]"), &items)).contains("not a season"));
         assert!(err(parse_shops(&SHOPS.replace(",\"listings\":[]", ""), &items)).contains("missing 'listings'"));
+    }
+
+    const ENEMIES: &str = r##"{
+        "palette": { "g": "#59cc59", "k": "#0d0d14" },
+        "enemies": [
+            { "id": "blob", "name": "Blob", "hp": 10, "attack": 4, "defense": 1, "speed": 3, "xp": 6,
+              "art": ["....", ".gg.", ".gk.", "...."] },
+            { "id": "dot", "name": "Dot", "hp": 1, "attack": 0, "defense": 0, "speed": 1, "xp": 1,
+              "art": ["....", "....", "..k.", "...."] }
+        ]
+    }"##;
+
+    #[test]
+    fn enemies_and_their_palette_are_read() {
+        let data = parse_enemies(ENEMIES).unwrap();
+        assert_eq!(data.enemies.len(), 2);
+        let blob = data.get("blob").unwrap();
+        assert_eq!((blob.max_hp, blob.attack, blob.defense, blob.speed, blob.xp), (10, 4, 1, 3, 6));
+        assert_eq!(blob.art, ["....", ".gg.", ".gk.", "...."]);
+        assert_eq!(data.colour('g'), Some([0x59, 0xcc, 0x59]));
+        assert_eq!(data.colour('x'), None);
+        assert!(data.get("ghost").is_none());
+    }
+
+    #[test]
+    fn enemy_mistakes_are_reported() {
+        let bad = |from: &str, to: &str| {
+            assert!(ENEMIES.contains(from), "test setup: '{from}' not in the sample");
+            err(parse_enemies(&ENEMIES.replace(from, to)))
+        };
+        assert!(bad("#59cc59", "green").contains("is not a colour"));
+        assert!(bad("#59cc59", "#59cc5").contains("is not a colour"));
+        assert!(bad(r##""k": "#0d0d14""##, r##""kk": "#0d0d14""##).contains("single character"));
+        assert!(bad(r##""k": "#0d0d14""##, r##"".": "#0d0d14""##).contains("can't be used"));
+        assert!(bad(r#""hp": 10"#, r#""hp": 0"#).contains("'hp' must be at least 1"));
+        assert!(bad(r#""id": "dot""#, r#""id": "blob""#).contains("two enemies are called 'blob'"));
+        assert!(bad(r#""id": "dot""#, r#""id": "Dot!""#).contains("lowercase"));
+        assert!(bad(r#"".gg.""#, r#"".gg""#).contains("must be square"));
+        assert!(bad(r#"".gg.""#, r#"".gz.""#).contains("'z', which is not in the palette"));
+        assert!(bad(r#""..k.""#, r#""....""#).contains("art is empty"));
+        assert!(bad(r#""speed": 3"#, r#""sped": 3"#).contains("unknown field 'sped'"));
+        assert!(bad(r#""xp": 6,"#, "").contains("missing 'xp'"));
+        assert!(bad(r#""palette""#, r#""colours""#).contains("unknown field 'colours'"));
+        let mixed = ENEMIES.replace(r#"["....", "....", "..k.", "...."]"#, r#"["..", ".k"]"#);
+        assert!(err(parse_enemies(&mixed)).contains("same size"));
     }
 }

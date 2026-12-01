@@ -150,7 +150,7 @@ match battle.outcome() {
 ```
 Everyone acts once per round, fastest first (the hero wins ties). Actions are `Attack`, `Defend` (half damage until your next turn), `Heal` (the game removes the item) and `Run` (easier when you are faster). The same seed always plays out the same way, which is what makes the rules testable.
 
-In `examples/rpg`, objects with Class `enemy` and a `kinds` property (for example `slime,bat`, up to four) stand in the map; walking into one starts a battle. Winning removes it for good and gives XP, running leaves you alone for a couple of seconds, and losing wakes you in the village at full health. Potions and apples heal from the menu (Tab, Items, E) or in battle. Level, XP, HP and beaten enemies are saved; older save files without them still load. Add your own enemy kinds in `examples/rpg/src/enemies.rs`.
+In `examples/rpg`, objects with Class `enemy` and a `kinds` property (for example `slime,bat`, up to four) stand in the map; walking into one starts a battle. Winning removes it for good and gives XP, running leaves you alone for a couple of seconds, and losing wakes you in the village at full health. Potions and apples heal from the menu (Tab, Items, E) or in battle. Level, XP, HP and beaten enemies are saved; older save files without them still load. Add your own enemy kinds in `examples/rpg/assets/data/enemies.json`.
 
 ### Calendar and farming
 ```rust
@@ -222,7 +222,7 @@ ranch.save_into(&mut save)?;                                          // keys: r
 
 A tamed enemy leaves the battle unhurt and gives no XP; a failed try wastes the turn. Affection runs 0 to 100 and decides how many goods a creature makes each day (1, then 2 from 40, then 3 from 80). Nothing runs away or dies when neglected: hungry creatures only lose a little affection and make nothing.
 
-In `examples/rpg` the battle menu has **Tame**: it uses up a Treat (15g at the General Store), shows your odds for each target, and is refused if you have no Treats or the ranch is full (4 creatures). Tamed slimes and bats go to the ranch, which you visit by facing the red barn in the village and pressing **E**: **E** feeds the selected creature, **F** collects goods, **R** (twice) lets one go. Species are in `examples/rpg/assets/data/species.json`; how tame each enemy is in battle is still set in `enemies.rs` and must match the species' `tameness` (a test checks). Saves without a ranch load with an empty one.
+In `examples/rpg` the battle menu has **Tame**: it uses up a Treat (15g at the General Store), shows your odds for each target, and is refused if you have no Treats or the ranch is full (4 creatures). Tamed slimes and bats go to the ranch, which you visit by facing the red barn in the village and pressing **E**: **E** feeds the selected creature, **F** collects goods, **R** (twice) lets one go. Species are in `examples/rpg/assets/data/species.json`; a species is tamed from the enemy with the same id. Saves without a ranch load with an empty one.
 
 ### Companions
 
@@ -241,14 +241,24 @@ In `examples/rpg` open the ranch (face the barn, **E**) and press **C** on a sli
 
 ### Data-driven content
 
-Items, crops, species and shops are plain JSON files in `examples/rpg/assets/data/` (`items.json`, `crops.json`, `species.json`, `shops.json`), read by `engine_rpg::{parse_items, parse_crops, parse_species, parse_shops}`. Add an item, change a price or add a shop without touching Rust:
+Items, crops, species, shops and enemies are plain JSON files in `examples/rpg/assets/data/` (`items.json`, `crops.json`, `species.json`, `shops.json`, `enemies.json`), read by `engine_rpg::{parse_items, parse_crops, parse_species, parse_shops, parse_enemies}`. Add an item, change a price or add a shop without touching Rust:
 
 ```json
 { "items": [ { "id": "apple", "name": "Apple", "description": "A crisp red apple.",
                "max_stack": 9, "icon": 0, "heal": 5, "value": 4 } ] }
 ```
 
-The readers are strict: an unknown field (a typo like `helth`), a wrong type, a bad season name, a duplicate id or an unknown item reference stops the game at start-up with a message naming the file and entry, such as `items.json, item 3 'apple': unknown field 'helth'`. Optional fields (`description`, `max_stack` = 99, `icon`, `heal`, `value`, a crop's `harvest_qty` and `regrow`, a species' `fighter`, a listing's `seasons`) have defaults. Item pictures are still drawn in code; an item's `icon` is its number in that sheet. Enemies, skills and their art are still defined in code.
+The readers are strict: an unknown field (a typo like `helth`), a wrong type, a bad season name, a duplicate id or an unknown item reference stops the game at start-up with a message naming the file and entry, such as `items.json, item 3 'apple': unknown field 'helth'`. Optional fields (`description`, `max_stack` = 99, `icon`, `heal`, `value`, a crop's `harvest_qty` and `regrow`, a species' `fighter`, a listing's `seasons`) have defaults. Item pictures are still drawn in code; an item's `icon` is its number in that sheet. Skills are still defined in code.
+
+An enemy is its stats plus its picture as text art, drawn with a shared palette (the art must be square, the same size for every enemy, and use only `.` and palette characters):
+
+```json
+{ "palette": { "g": "#59cc59", "k": "#0d0d14" },
+  "enemies": [ { "id": "slime", "name": "Slime", "hp": 10, "attack": 4, "defense": 0, "speed": 3, "xp": 6,
+                 "art": ["................", "...16 rows like this...", "................"] } ] }
+```
+
+To use a new enemy, add it to `enemies.json` and put its id in a map's `kinds` property. To make it tameable, add a species with the same id in `species.json`; its `tameness` is used in battle, so there is only one place to set it. Enemies with no species can't be tamed.
 
 ### UI
 - UI elements: Panels, Buttons, Labels (with rendered text, `text_scale`, centered button text)

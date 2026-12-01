@@ -37,7 +37,7 @@ pub use inventory::{Inventory, InventoryError, ItemDb, ItemDef, Slot};
 pub use menu::ListMenu;
 pub use rng::Rng;
 pub use save::{SaveData, SaveError};
-pub use content::{parse_crops, parse_items, parse_shops, parse_species, ContentError, ShopDb};
+pub use content::{parse_crops, parse_enemies, parse_items, parse_shops, parse_species, ContentError, EnemyData, EnemyDef, ShopDb};
 pub use creature::{capture_chance, Creature, Ranch, RanchError, RanchReport, SpeciesDb, SpeciesDef, COMPANION_BOND, MAX_BOND, MAX_PRODUCTS};
 pub use shop::{Listing, Shop, ShopError, Wallet, MAX_GOLD};
 pub use skills::{xp_to_next, SkillDb, SkillDef, SkillError, Skills};
