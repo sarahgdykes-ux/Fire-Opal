@@ -18,6 +18,8 @@ pub struct EnemyKind {
     pub speed: u32,
     /// XP awarded for defeating one.
     pub xp: u32,
+    /// How easily it can be tamed, 0.0 (not at all) to 1.0. Its id is also its species.
+    pub tameness: f32,
     /// 16 rows of 16 characters; `.` is empty, the rest are colours (see `colour`).
     pub art: [&'static str; ART_SIZE],
 }
@@ -36,6 +38,7 @@ pub const SLIME: EnemyKind = EnemyKind {
     defense: 0,
     speed: 3,
     xp: 6,
+    tameness: 0.7,
     art: [
         "................",
         "................",
@@ -64,6 +67,7 @@ pub const BAT: EnemyKind = EnemyKind {
     defense: 0,
     speed: 8,
     xp: 8,
+    tameness: 0.45,
     art: [
         "................",
         "................",

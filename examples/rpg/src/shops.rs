@@ -22,6 +22,7 @@ pub fn general_store(db: &ItemDb) -> Shop {
             Listing::new("pumpkin_seed", 60).in_seasons(&[Season::Autumn]),
             Listing::new("potion", 40),
             Listing::new("apple", 8),
+            Listing::new("treat", 15),
         ],
     )
     .expect("the general store's listings are valid")

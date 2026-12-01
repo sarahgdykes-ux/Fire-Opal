@@ -10,7 +10,7 @@
  "tilewidth": 16,
  "tileheight": 16,
  "nextlayerid": 3,
- "nextobjectid": 315,
+ "nextobjectid": 316,
  "tilesets": [
   {
    "firstgid": 1,
@@ -311,6 +311,18 @@
        "value": "general"
       }
      ]
+    },
+    {
+     "id": 315,
+     "name": "Barn",
+     "type": "barn",
+     "class": "barn",
+     "x": 176,
+     "y": 272,
+     "width": 48,
+     "height": 32,
+     "rotation": 0,
+     "visible": true
     },
     {
      "id": 201,

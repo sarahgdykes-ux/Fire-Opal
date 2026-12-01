@@ -54,7 +54,7 @@ pub struct Fighter {
 }
 
 /// What the hero does on their turn.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Action {
     /// Hit enemy number `target` (an index into [`Battle::enemies`]).
     Attack { target: usize },
@@ -63,6 +63,11 @@ pub enum Action {
     /// Recover up to `amount` HP. The game removes the item and says what it
     /// was called (`label`, e.g. "Potion").
     Heal { amount: u32, label: String },
+    /// Try to tame enemy number `target`, succeeding with probability
+    /// `chance` (the game works that out; see `creature::capture_chance`).
+    /// The game removes whatever item was used. A tamed enemy leaves the
+    /// fight unhurt and gives no XP; a failed try wastes the turn.
+    Tame { target: usize, chance: f32 },
     /// Try to leave. Faster heroes get away more easily.
     Run,
 }
@@ -74,6 +79,8 @@ pub enum EventKind {
     Miss { attacker: String, target: String },
     Defend { name: String },
     Heal { name: String, amount: u32, label: String },
+    Tamed { name: String },
+    TameFailed { name: String },
     RunFailed { name: String },
     Fled { name: String },
     Fell { name: String },
@@ -101,6 +108,8 @@ impl Event {
             EventKind::Miss { attacker, target } => format!("{attacker} misses {target}."),
             EventKind::Defend { name } => format!("{name} braces for impact."),
             EventKind::Heal { name, amount, label } => format!("{name} uses {label} and recovers {amount} HP."),
+            EventKind::Tamed { name } => format!("{name} calms down and decides to trust you!"),
+            EventKind::TameFailed { name } => format!("{name} wasn't convinced."),
             EventKind::RunFailed { name } => format!("{name} couldn't get away!"),
             EventKind::Fled { name } => format!("{name} ran away!"),
             EventKind::Fell { name } => format!("{name} was defeated!"),
@@ -162,6 +171,7 @@ pub struct Battle {
     hero: Fighter,
     enemies: Vec<Fighter>,
     xp: Vec<u32>,
+    tamed: Vec<usize>,
     rng: Rng,
     outcome: Option<Outcome>,
 }
@@ -194,6 +204,7 @@ impl Battle {
                 .map(|(name, stats, _)| Fighter { name, stats, defending: false })
                 .collect(),
             xp,
+            tamed: Vec::new(),
             rng,
             outcome: None,
         })
@@ -211,6 +222,11 @@ impl Battle {
     /// Indices of the enemies still standing.
     pub fn living_enemies(&self) -> Vec<usize> {
         (0..self.enemies.len()).filter(|&i| self.enemies[i].stats.is_alive()).collect()
+    }
+
+    /// Indices of the enemies that were tamed (in the order it happened).
+    pub fn tamed(&self) -> &[usize] {
+        &self.tamed
     }
 
     /// `None` while the fight goes on.
@@ -232,7 +248,7 @@ impl Battle {
         if self.outcome.is_some() {
             return Err(CombatError("the battle is over".into()));
         }
-        if let Action::Attack { target } = &action {
+        if let Action::Attack { target } | Action::Tame { target, .. } = &action {
             match self.enemies.get(*target) {
                 None => return Err(CombatError(format!("there is no enemy number {target}"))),
                 Some(e) if !e.stats.is_alive() => {
@@ -283,6 +299,16 @@ impl Battle {
                             events.push(self.event(EventKind::Fell { name: victim }));
                         }
                     }
+                }
+            }
+            Action::Tame { target, chance } => {
+                let name = self.enemies[*target].name.clone();
+                if self.rng.chance(*chance) {
+                    self.enemies[*target].stats.hp = 0;
+                    self.tamed.push(*target);
+                    events.push(self.event(EventKind::Tamed { name }));
+                } else {
+                    events.push(self.event(EventKind::TameFailed { name }));
                 }
             }
             Action::Defend => {
@@ -336,7 +362,7 @@ impl Battle {
             return;
         }
         if self.living_enemies().is_empty() {
-            let xp = self.xp.iter().sum();
+            let xp = (0..self.xp.len()).filter(|i| !self.tamed.contains(i)).map(|i| self.xp[i]).sum();
             self.outcome = Some(Outcome::Victory { xp });
             events.push(self.event(EventKind::Victory { xp }));
         } else if !self.hero.stats.is_alive() {
@@ -696,5 +722,64 @@ mod tests {
         assert_eq!(ev(EventKind::Victory { xp: 12 }), "Victory! Gained 12 XP.");
         assert_eq!(ev(EventKind::RunFailed { name: "Hero".into() }), "Hero couldn't get away!");
         assert_eq!(ev(EventKind::Defeat), "You were defeated...");
+    }
+
+    // ---- taming ----
+
+    #[test]
+    fn a_sure_tame_removes_the_enemy_without_xp() {
+        let mut b = battle(hero(50, 5, 0, 5), vec![enemy("Slime", 10, 3, 0, 1, 6), enemy("Bat", 8, 3, 0, 1, 9)], 3);
+        let events = b.submit(Action::Tame { target: 0, chance: 1.0 }).unwrap();
+        assert!(matches!(events[0].kind, EventKind::Tamed { .. }));
+        assert_eq!(b.tamed(), [0]);
+        assert_eq!(b.living_enemies(), [1]);
+        assert!(!events.iter().any(|e| matches!(e.kind, EventKind::Fell { .. })), "tamed is not defeated");
+        // Beat the bat: only its XP counts.
+        loop {
+            b.submit(Action::Attack { target: 1 }).unwrap();
+            if let Some(o) = b.outcome() {
+                assert_eq!(o, Outcome::Victory { xp: 9 });
+                break;
+            }
+        }
+    }
+
+    #[test]
+    fn taming_the_last_enemy_wins_the_fight_with_no_xp() {
+        let mut b = battle(hero(50, 5, 0, 5), vec![enemy("Slime", 10, 3, 0, 1, 6)], 4);
+        let events = b.submit(Action::Tame { target: 0, chance: 1.0 }).unwrap();
+        assert_eq!(b.outcome(), Some(Outcome::Victory { xp: 0 }));
+        assert!(matches!(events.last().unwrap().kind, EventKind::Victory { xp: 0 }));
+    }
+
+    #[test]
+    fn a_failed_tame_wastes_the_turn_and_enemies_hit_back() {
+        let mut b = battle(hero(50, 5, 0, 5), vec![enemy("Slime", 10, 9, 0, 1, 6)], 5);
+        let events = b.submit(Action::Tame { target: 0, chance: 0.0 }).unwrap();
+        assert!(matches!(events[0].kind, EventKind::TameFailed { .. }));
+        assert!(b.tamed().is_empty());
+        assert_eq!(b.living_enemies(), [0]);
+        assert!(events.len() >= 2, "the slime still gets its turn");
+    }
+
+    #[test]
+    fn tame_targets_are_validated_and_nothing_changes_when_refused() {
+        let mut b = battle(hero(50, 5, 0, 5), vec![enemy("Slime", 10, 3, 0, 1, 6), enemy("Bat", 8, 3, 0, 1, 9)], 6);
+        assert!(b.submit(Action::Tame { target: 7, chance: 1.0 }).is_err());
+        b.submit(Action::Tame { target: 0, chance: 1.0 }).unwrap();
+        let hp = b.hero().stats.hp;
+        assert!(b.submit(Action::Tame { target: 0, chance: 1.0 }).is_err(), "already gone");
+        assert_eq!(b.hero().stats.hp, hp);
+    }
+
+    #[test]
+    fn the_tame_chance_is_respected_over_many_tries() {
+        let mut wins = 0;
+        for seed in 0..2000 {
+            let mut b = battle(hero(500, 5, 0, 5), vec![enemy("Slime", 10, 0, 0, 1, 6), enemy("Bat", 8, 0, 0, 1, 9)], seed);
+            b.submit(Action::Tame { target: 0, chance: 0.3 }).unwrap();
+            wins += b.tamed().len();
+        }
+        assert!((500..700).contains(&wins), "{wins} of 2000 at 30%");
     }
 }

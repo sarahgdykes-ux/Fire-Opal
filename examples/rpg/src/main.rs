@@ -21,21 +21,24 @@ use engine_input::KeyCode;
 use engine_rpg::{
     find_interaction, wrap_text, y_sort, Calendar, Conversation, CropDb, Direction, Farm, Hero,
     Inventory, ItemDb, ListMenu, MapObjects, Node, Rng, SaveData, SaveError, Script, SkillDb,
-    Skills, TopDownMover, Wallet,
+    Ranch, Skills, SpeciesDb, TopDownMover, Wallet,
 };
 use engine_tiled::{Properties, TiledMap};
 
 mod battle;
+mod creatures;
 mod enemies;
 mod farming;
 mod items;
 mod progression;
+mod ranch_screen;
 mod shop_screen;
 mod shops;
 
 use battle::{BattleScreen, Finish, Keys};
 use enemies::EnemyKind;
 use farming::Tool;
+use ranch_screen::RanchScreen;
 use shop_screen::ShopScreen;
 
 /// World units per Tiled pixel: the 16px art is drawn at 2x.
@@ -291,6 +294,7 @@ struct Area {
     foes: Vec<Foe>,
     fields: Vec<Rect>, // where the soil can be tilled
     beds: Vec<Rect>,   // solid; stand in front and press E to sleep
+    barns: Vec<Rect>,  // solid; stand in front and press E to visit the ranch
 }
 
 /// The conversation for an NPC: a code-defined branching script if its `script`
@@ -458,7 +462,14 @@ fn load_area(
         }
         beds.push(prop.rect);
     }
-    Ok(Area { name: name.to_string(), map, objects, trees, trunks, npcs, pickups, foes, fields, beds })
+    let mut barns = Vec::new();
+    for prop in objects.props_of("barn") {
+        if prop.rect.size().x <= 0.0 || prop.rect.size().y <= 0.0 {
+            return Err(format!("{name}: barn '{}' needs a box, not a point", prop.name));
+        }
+        barns.push(prop.rect);
+    }
+    Ok(Area { name: name.to_string(), map, objects, trees, trunks, npcs, pickups, foes, fields, beds, barns })
 }
 
 /// The dialogue's wrapping for a window `window_width` pixels wide.
@@ -681,6 +692,10 @@ struct RpgGame {
     skill_db: SkillDb,
     gold: Wallet,
     shop: Option<ShopScreen>,
+    ranch: Ranch,
+    species: SpeciesDb,
+    ranch_screen: Option<RanchScreen>,
+    prompt_barn: bool,
     talk_shop: Option<String>, // the shop to open once the current conversation ends
 }
 
@@ -732,6 +747,10 @@ impl RpgGame {
             skill_db,
             gold: Wallet::new(START_GOLD),
             shop: None,
+            ranch: Ranch::new(creatures::RANCH_CAPACITY),
+            species: creatures::species_db(&items::item_db()),
+            ranch_screen: None,
+            prompt_barn: false,
             talk_shop: None,
         }
     }
@@ -749,6 +768,7 @@ impl RpgGame {
         area.trunks.iter().any(|t| t.intersects(rect))
             || area.npcs.iter().any(|n| n.rect.intersects(rect))
             || area.beds.iter().any(|b| b.intersects(rect))
+            || area.barns.iter().any(|b| b.intersects(rect))
     }
 
     /// Switches to map `map` and puts the player at its spawn `spawn`. If the
@@ -775,6 +795,29 @@ impl RpgGame {
     }
 
     /// The bed the player is facing and close enough to use.
+    fn barn_in_front(&self) -> Option<usize> {
+        find_interaction(Self::player_rect_at(self.pos), self.mover.facing(), TALK_REACH, &self.area.barns)
+    }
+
+    /// Opens the ranch when facing the barn. Returns whether it did.
+    fn try_open_barn(&mut self) -> bool {
+        if self.barn_in_front().is_none() {
+            return false;
+        }
+        self.ranch_screen = Some(RanchScreen::new(&self.ranch));
+        true
+    }
+
+    /// One frame of the ranch screen. Closes it when the player leaves.
+    fn update_ranch(&mut self, keys: ranch_screen::Keys) {
+        let Some(screen) = self.ranch_screen.as_mut() else {
+            return;
+        };
+        if screen.update(keys, &self.species, &self.assets.db, &mut self.ranch, &mut self.inventory) {
+            self.ranch_screen = None;
+        }
+    }
+
     fn bed_in_front(&self) -> Option<usize> {
         find_interaction(Self::player_rect_at(self.pos), self.mover.facing(), TALK_REACH, &self.area.beds)
     }
@@ -889,7 +932,7 @@ impl RpgGame {
 
     /// Whether the game clock is running (it stops for conversations, menus and battles).
     fn time_flows(&self) -> bool {
-        self.talk.is_none() && self.pause.is_none() && self.battle.is_none() && self.shop.is_none()
+        self.talk.is_none() && self.pause.is_none() && self.battle.is_none() && self.shop.is_none() && self.ranch_screen.is_none()
     }
 
     /// Lets `dt` seconds of real time pass. Reaching bedtime makes the hero pass out.
@@ -912,6 +955,13 @@ impl RpgGame {
             line.push_str(&format!("  {} crop(s) withered.", report.withered));
         } else if report.ripe > 0 {
             line.push_str(&format!("  {} crop(s) are ripe!", report.ripe));
+        }
+        let ranch = self.ranch.begin_day(&self.species);
+        if ranch.produced > 0 {
+            line.push_str(&format!("  {} goods waiting at the barn.", ranch.produced));
+        }
+        if !ranch.hungry.is_empty() {
+            line.push_str(&format!("  {} went hungry.", ranch.hungry.join(", ")));
         }
         line
     }
@@ -1183,6 +1233,7 @@ impl RpgGame {
         self.farm.save_into(&mut data)?;
         self.skills.save_into(&mut data)?;
         self.gold.save_into(&mut data)?;
+        self.ranch.save_into(&mut data)?;
         let mut defeated: Vec<&String> = self.defeated.iter().collect();
         defeated.sort();
         for key in defeated {
@@ -1224,6 +1275,7 @@ impl RpgGame {
         let farm = Farm::load_from(data, &self.crops)?;
         let skills = Skills::load_from(data, &self.skill_db)?;
         // Older saves have no purse: start with the usual pocket money.
+        let ranch = Ranch::load_from(data, &self.species, creatures::RANCH_CAPACITY)?;
         let gold = if data.get("gold").is_some() { Wallet::load_from(data)? } else { Wallet::new(START_GOLD) };
 
         let area = load_area(&map, &self.assets, &picked, &defeated).map_err(SaveError)?;
@@ -1244,6 +1296,9 @@ impl RpgGame {
         self.farm = farm;
         self.skills = skills;
         self.gold = gold;
+        self.ranch = ranch;
+        self.ranch_screen = None;
+        self.prompt_barn = false;
         self.shop = None;
         self.talk_shop = None;
         self.prompt_bed = false;
@@ -1273,7 +1328,7 @@ impl RpgGame {
     /// player is standing on one.
     fn step(&mut self, dt: f32) {
         self.prev_pos = self.pos;
-        let frozen = self.talk.is_some() || self.pause.is_some() || self.battle.is_some() || self.shop.is_some();
+        let frozen = self.talk.is_some() || self.pause.is_some() || self.battle.is_some() || self.shop.is_some() || self.ranch_screen.is_some();
         let input = if frozen { Vec2::ZERO } else { self.input };
         let motion = self.mover.steer(input) * dt;
 
@@ -1312,7 +1367,8 @@ impl RpgGame {
         let kinds = self.area.foes[foe].kinds.clone();
         let seed = self.rng.next_u64();
         match BattleScreen::new(&self.hero, kinds, seed) {
-            Ok(screen) => {
+            Ok(mut screen) => {
+                screen.set_ranch_room(self.ranch.capacity() - self.ranch.len());
                 self.battle = Some(screen);
                 self.battle_foe = Some(self.area.foes[foe].key.clone());
                 self.prompt_npc = None;
@@ -1334,6 +1390,12 @@ impl RpgGame {
         };
         if let Some(screen) = self.battle.take() {
             self.hero = screen.hero().clone();
+            // Anything tamed joins the ranch, however the fight ended.
+            for kind in screen.tamed_kinds() {
+                if let Err(e) = self.ranch.add(&self.species, kind.id) {
+                    eprintln!("could not add a tamed {}: {e}", kind.id);
+                }
+            }
         }
         let foe = self.battle_foe.take();
         match finish {
@@ -1429,12 +1491,14 @@ impl Game for RpgGame {
                 left: pressed([KeyCode::A, KeyCode::Left]),
                 right: pressed([KeyCode::D, KeyCode::Right]),
             });
+        } else if self.ranch_screen.is_some() {
+            self.update_ranch(ranch_screen::Keys { confirm, collect: use_key, release: keyboard.is_just_pressed(KeyCode::R), back, up, down });
         } else if self.pause.is_some() {
             self.update_pause(confirm, back, up, down);
         } else if menu_key {
             self.open_pause();
         } else {
-            if confirm && !self.start_talk(window_width) {
+            if confirm && !self.start_talk(window_width) && !self.try_open_barn() {
                 self.try_sleep();
             }
             if let Some(tool) = picked_tool {
@@ -1450,6 +1514,7 @@ impl Game for RpgGame {
         let free = self.time_flows();
         self.prompt_npc = if free { self.npc_in_front() } else { None };
         self.prompt_bed = free && self.bed_in_front().is_some();
+        self.prompt_barn = free && self.barn_in_front().is_some();
         if let Some(toast) = self.toast.as_mut() {
             toast.1 -= dt;
         }
@@ -1490,6 +1555,9 @@ impl Game for RpgGame {
             for bed in &self.area.beds {
                 farming::draw_bed(renderer, camera, *bed);
             }
+            for barn in &self.area.barns {
+                farming::draw_barn(renderer, camera, *barn);
+            }
             for pickup in &self.area.pickups {
                 renderer.draw_sprite(camera, &pickup.sprite); // items lie on the ground, under everyone
             }
@@ -1514,6 +1582,15 @@ impl Game for RpgGame {
                 if let Some(bed) = self.area.beds.first() {
                     let screen = camera.world_to_screen(Vec2::new(bed.center().x, bed.min.y - 8.0));
                     let label = "[E] sleep";
+                    let half_width = measure_text(label, 1).0 as i32 / 2;
+                    renderer.draw_text(screen.x as i32 - half_width, screen.y as i32, label, Color::WHITE, 1);
+                }
+            }
+
+            if self.prompt_barn {
+                if let Some(barn) = self.area.barns.first() {
+                    let screen = camera.world_to_screen(Vec2::new(barn.center().x, barn.min.y - 8.0));
+                    let label = "[E] ranch";
                     let half_width = measure_text(label, 1).0 as i32 / 2;
                     renderer.draw_text(screen.x as i32 - half_width, screen.y as i32, label, Color::WHITE, 1);
                 }
@@ -1558,6 +1635,9 @@ impl Game for RpgGame {
             }
             if let Some(shop) = &self.shop {
                 shop.draw(renderer, &self.assets.db, &self.inventory, &self.gold);
+            }
+            if let Some(ranch_screen) = &self.ranch_screen {
+                ranch_screen.draw(renderer, &self.species, &self.assets.db, &self.ranch);
             }
             if let Some(pause) = &self.pause {
                 draw_pause(renderer, pause, &self.inventory, &self.assets.db, &self.hero, &self.calendar, &self.skills, &self.skill_db);
@@ -2916,5 +2996,129 @@ mod tests {
         game.open_shop("general");
         game.apply_save(&data).unwrap();
         assert!(game.shop.is_none());
+    }
+
+    // ---- taming and the ranch ----
+
+    fn press_battle(game: &mut RpgGame, keys: Keys) {
+        game.update_battle(0.0, keys);
+    }
+
+    const CONFIRM_KEY: Keys = Keys { confirm: true, back: false, up: false, down: false };
+    const DOWN_KEY: Keys = Keys { confirm: false, back: false, up: false, down: true };
+
+    /// Fights the lone slime with treats until it joins or the treats run out.
+    fn tame_the_slime(seed: u64, treats: u32) -> RpgGame {
+        let mut game = RpgGame::new();
+        game.rng = Rng::new(seed);
+        give(&mut game, battle::TREAT, treats);
+        let foe = game.area.foes.iter().position(|f| f.kinds.len() == 1 && f.kinds[0].id == "slime").expect("a lone slime");
+        game.start_battle(foe);
+        for _ in 0..300 {
+            let Some(screen) = game.battle.as_ref() else { break };
+            if screen.phase() == battle::Phase::Menu {
+                if game.inventory.count(battle::TREAT) == 0 {
+                    break;
+                }
+                for _ in 0..3 {
+                    press_battle(&mut game, DOWN_KEY);
+                }
+            }
+            press_battle(&mut game, CONFIRM_KEY);
+        }
+        game
+    }
+
+    #[test]
+    fn a_tamed_slime_joins_the_ranch_and_leaves_the_map() {
+        let mut joined = false;
+        for seed in 0..40 {
+            let game = tame_the_slime(seed, 6);
+            if game.ranch.len() == 1 {
+                assert_eq!(game.ranch.creatures()[0].species, "slime");
+                assert!(game.battle.is_none());
+                assert!(game.defeated.contains("village/slime1"), "a tamed foe doesn't come back");
+                assert!(game.area.foes.iter().all(|f| f.key != "village/slime1"));
+                assert!(game.inventory.count(battle::TREAT) < 6, "the treat was used");
+                joined = true;
+                break;
+            }
+        }
+        assert!(joined, "a slime should be tamed within 40 seeds");
+    }
+
+    #[test]
+    fn without_treats_nothing_is_tamed() {
+        let game = tame_the_slime(1, 0);
+        assert!(game.ranch.is_empty());
+        assert!(game.battle.is_some(), "the fight is still on");
+    }
+
+    #[test]
+    fn the_barn_is_solid_and_opens_the_ranch_when_faced() {
+        let mut game = RpgGame::new();
+        let barn = game.area.barns[0];
+        assert!(RpgGame::area_blocks(&game.area, Rect::from_center(barn.center(), Vec2::splat(10.0))));
+        game.pos = Vec2::new(barn.center().x, barn.max.y + PLAYER_BOX / 2.0 + 1.0);
+        game.prev_pos = game.pos;
+        game.mover.steer(Vec2::new(0.0, -1.0));
+        assert!(game.barn_in_front().is_some());
+        assert!(game.try_open_barn());
+        assert!(game.ranch_screen.is_some() && !game.time_flows());
+        game.update_ranch(ranch_screen::Keys { back: true, ..Default::default() });
+        assert!(game.ranch_screen.is_none() && game.time_flows());
+    }
+
+    #[test]
+    fn walking_up_to_the_barn_does_nothing_unless_facing_it() {
+        let mut game = RpgGame::new();
+        assert!(!game.try_open_barn(), "nowhere near the barn");
+    }
+
+    #[test]
+    fn a_fed_creature_makes_goods_overnight_and_the_morning_says_so() {
+        let mut game = RpgGame::new();
+        game.ranch.add(&game.species, "slime").unwrap();
+        give(&mut game, "apple", 1);
+        game.ranch.feed(&game.species, &game.assets.db, &mut game.inventory, 0).unwrap();
+        let line = game.begin_day();
+        assert!(line.contains("1 goods waiting at the barn"), "{line}");
+        game.ranch.collect(&game.species, &game.assets.db, &mut game.inventory);
+        assert_eq!(game.inventory.count("slime_jelly"), 1);
+        let line = game.begin_day();
+        assert!(line.contains("Slime went hungry"), "{line}");
+    }
+
+    #[test]
+    fn the_ranch_survives_saving_and_older_saves_have_an_empty_one() {
+        let mut game = RpgGame::new();
+        game.ranch.add(&game.species, "bat").unwrap();
+        let data = game.to_save().unwrap();
+        let mut other = RpgGame::new();
+        other.apply_save(&data).unwrap();
+        assert_eq!(other.ranch, game.ranch);
+
+        let text = data.to_text();
+        let old: String = text.lines().filter(|l| !l.starts_with("ranch.")).map(|l| format!("{l}\n")).collect();
+        other.apply_save(&SaveData::from_text(&old).unwrap()).unwrap();
+        assert!(other.ranch.is_empty());
+    }
+
+    #[test]
+    fn a_bad_ranch_in_a_save_is_refused_and_changes_nothing() {
+        let mut game = RpgGame::new();
+        game.ranch.add(&game.species, "slime").unwrap();
+        let mut data = game.to_save().unwrap();
+        data.set("ranch.0.species", "dragon").unwrap();
+        let before = game.to_save().unwrap();
+        assert!(game.apply_save(&data).is_err());
+        assert_eq!(game.to_save().unwrap(), before);
+    }
+
+    #[test]
+    fn the_general_store_sells_treats() {
+        let db = items::item_db();
+        let store = shops::general_store(&db);
+        assert!(store.stock(engine_rpg::Season::Spring).iter().any(|l| l.item == battle::TREAT));
     }
 }
