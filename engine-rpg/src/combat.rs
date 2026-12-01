@@ -76,6 +76,34 @@ pub struct Ability {
 }
 
 impl Ability {
+    /// The move as a companion with `bond` affection (0 to 100) performs it:
+    /// its power grows by up to 50% (half a percent per point of affection)
+    /// and from 60 affection on it is ready one turn sooner (never below 1).
+    pub fn at_bond(&self, bond: u32) -> Ability {
+        let scale = |n: u32| (n * (200 + bond) + 100) / 200; // n * (1 + bond/200), rounded
+        let kind = match self.kind {
+            AbilityKind::Heal { amount } => AbilityKind::Heal { amount: scale(amount) },
+            AbilityKind::Strike { percent } => AbilityKind::Strike { percent: scale(percent) },
+            AbilityKind::Sweep { percent } => AbilityKind::Sweep { percent: scale(percent) },
+        };
+        let cooldown = if bond >= 60 { self.cooldown.saturating_sub(1).max(1) } else { self.cooldown };
+        Ability { name: self.name.clone(), kind, cooldown }
+    }
+
+    /// "heals 15 HP, every 3 turns", "300% to one enemy, every 4 turns".
+    pub fn summary(&self) -> String {
+        let what = match self.kind {
+            AbilityKind::Heal { amount } => format!("heals {amount} HP"),
+            AbilityKind::Strike { percent } => format!("{percent}% to one enemy"),
+            AbilityKind::Sweep { percent } => format!("{percent}% to all enemies"),
+        };
+        if self.cooldown == 1 {
+            format!("{what}, every turn")
+        } else {
+            format!("{what}, every {} turns", self.cooldown)
+        }
+    }
+
     pub fn new(name: &str, kind: AbilityKind, cooldown: u32) -> Result<Ability, CombatError> {
         let bad = |what: &str| Err(CombatError(format!("ability '{name}': {what}")));
         if name.trim().is_empty() {
@@ -1220,5 +1248,56 @@ mod tests {
             (0..6).flat_map(|_| if b.outcome().is_none() { b.submit(Action::Defend).unwrap() } else { vec![] }).collect::<Vec<_>>()
         };
         assert_eq!(play(), play());
+    }
+
+    #[test]
+    fn affection_strengthens_and_speeds_up_a_special_move() {
+        let heal = ability(AbilityKind::Heal { amount: 10 }, 3);
+        assert_eq!(heal.at_bond(0), heal, "no affection, no change");
+        assert_eq!(heal.at_bond(100).kind, AbilityKind::Heal { amount: 15 }, "+50% at full affection");
+        assert_eq!(heal.at_bond(40).kind, AbilityKind::Heal { amount: 12 });
+        assert_eq!(heal.at_bond(59).cooldown, 3);
+        assert_eq!(heal.at_bond(60).cooldown, 2, "one turn sooner from 60");
+        let strike = ability(AbilityKind::Strike { percent: 200 }, 1);
+        assert_eq!(strike.at_bond(100).kind, AbilityKind::Strike { percent: 300 });
+        assert_eq!(strike.at_bond(100).cooldown, 1, "never below every turn");
+        assert_eq!(ability(AbilityKind::Sweep { percent: 60 }, 4).at_bond(100).kind, AbilityKind::Sweep { percent: 90 });
+        // Power never shrinks as affection grows.
+        let mut last = 0;
+        for bond in 0..=100 {
+            let AbilityKind::Heal { amount } = heal.at_bond(bond).kind else { unreachable!() };
+            assert!(amount >= last && amount >= 10, "bond {bond}");
+            last = amount;
+        }
+    }
+
+    #[test]
+    fn summaries_say_what_a_move_does() {
+        assert_eq!(ability(AbilityKind::Heal { amount: 15 }, 3).summary(), "heals 15 HP, every 3 turns");
+        assert_eq!(ability(AbilityKind::Strike { percent: 300 }, 4).summary(), "300% to one enemy, every 4 turns");
+        assert_eq!(ability(AbilityKind::Sweep { percent: 90 }, 1).summary(), "90% to all enemies, every turn");
+    }
+
+    #[test]
+    fn a_fonder_ally_hits_harder_with_its_strike() {
+        let strike = |bond: u32| {
+            let mut total = 0;
+            for seed in 0..30 {
+                let mut b = with_ability(
+                    ally_battle(vec![enemy("Wall", 9000, 0, 0, 1, 1)], Stats::new(50, 20, 0, 9), seed),
+                    ability(AbilityKind::Strike { percent: 200 }, 9).at_bond(bond),
+                );
+                for e in b.submit(Action::Defend).unwrap() {
+                    if let EventKind::Attack { attacker, damage, .. } = &e.kind {
+                        if attacker == "Pal" {
+                            total += damage;
+                            break;
+                        }
+                    }
+                }
+            }
+            total
+        };
+        assert!(strike(100) as f32 > strike(0) as f32 * 1.3, "full affection should clearly out-hit none");
     }
 }

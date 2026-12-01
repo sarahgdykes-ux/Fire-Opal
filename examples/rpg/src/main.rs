@@ -1415,8 +1415,8 @@ impl RpgGame {
                             Ok(with) => with,
                             Err(e) => return eprintln!("the companion could not join: {e}"),
                         };
-                        if let Some(ability) = &def.ability {
-                            screen = match screen.with_ability(ability.clone()) {
+                        if let Some(ability) = self.ranch.companion_ability(&self.species) {
+                            screen = match screen.with_ability(ability) {
                                 Ok(with) => with,
                                 Err(e) => return eprintln!("the companion's ability could not be used: {e}"),
                             };

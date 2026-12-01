@@ -162,6 +162,9 @@ impl RanchScreen {
             let food = items.get(&def.favorite).map_or(def.favorite.as_str(), |d| d.name.as_str());
             let fights = c.battle_stats(def).map_or("can't fight".to_string(), |st| format!("fights: HP {} ATK {}", st.max_hp, st.attack));
             renderer.draw_text(x + 24, y + 20, &format!("likes {food}   makes {}/day   {fights}", c.daily_yield()), Color::new(0.65, 0.65, 0.7, 1.0), 1);
+            if let Some(ability) = c.battle_ability(def) {
+                renderer.draw_text(x + 24, y + 32, &format!("move: {} ({})", ability.name, ability.summary()), Color::new(0.9, 0.8, 0.5, 1.0), 1);
+            }
             y += 46;
         }
         if !self.notice.is_empty() {
