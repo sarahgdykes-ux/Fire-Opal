@@ -54,6 +54,11 @@ fn sellables(shop: &Shop, db: &ItemDb, inventory: &Inventory) -> Vec<(String, u3
         })
 }
 
+/// "Open 8:00 AM to 8:00 PM, closed Sunday", or nothing for a shop that is always open.
+fn hours_line(shop: &Shop) -> Option<String> {
+    shop.hours().map(|h| format!("Open {}", h.text()))
+}
+
 fn name_of<'a>(db: &'a ItemDb, id: &'a str) -> &'a str {
     db.get(id).map_or(id, |d| d.name.as_str())
 }
@@ -152,7 +157,12 @@ impl ShopScreen {
         renderer.draw_text(x, y, &self.shop.name, GOLD, TEXT);
         let purse = format!("{}g", wallet.gold());
         renderer.draw_text(rect.max.x as i32 - 14 - purse.len() as i32 * 12, y, &purse, GOLD, TEXT);
-        y += 30;
+        y += 28;
+        if let Some(line) = hours_line(&self.shop) {
+            renderer.draw_text(x, y, &line, Color::new(0.6, 0.6, 0.6, 1.0), 1);
+            y += 14;
+        }
+        y += 2;
         for (tab, label) in [(Tab::Buy, "Buy"), (Tab::Sell, "Sell")] {
             let on = self.tab == tab;
             let text = if on { format!("[{label}]") } else { format!(" {label} ") };
@@ -326,6 +336,22 @@ mod tests {
         for _ in 0..2 {
             r.screen.draw(&mut renderer, &r.db, &r.inv, &r.wallet);
             r.switch();
+        }
+    }
+
+    #[test]
+    fn the_hours_line_shows_only_for_shops_with_hours() {
+        let r = rig(0, Season::Spring);
+        assert_eq!(hours_line(&r.screen.shop).as_deref(), Some("Open 8:00 AM to 8:00 PM, closed Sunday"), "the General Store's hours from shops.json");
+        let always = Shop::new(&r.db, "Stall", vec![]).unwrap();
+        assert_eq!(hours_line(&always), None);
+        // Drawing works with and without the line.
+        for shop in [always, r.screen.shop.clone()] {
+            let screen = ShopScreen::new(shop, Season::Spring, &r.db, &r.inv);
+            let mut renderer = Renderer::new(640, 480);
+            renderer.set_clear_color(Color::BLACK);
+            renderer.clear();
+            screen.draw(&mut renderer, &r.db, &r.inv, &r.wallet);
         }
     }
 

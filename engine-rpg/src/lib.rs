@@ -26,7 +26,7 @@ pub mod skills;
 pub mod text;
 pub mod ysort;
 
-pub use calendar::{Calendar, Season, Weekday};
+pub use calendar::{clock_label, Calendar, Season, Weekday};
 pub use combat::{roll_damage, Action, Battle, CombatError, Event, EventKind, Fighter, Outcome, Stats};
 pub use dialogue::{Choice, Conversation, DialogueError, Node, Script};
 pub use direction::Direction;
@@ -39,7 +39,7 @@ pub use rng::Rng;
 pub use save::{SaveData, SaveError};
 pub use content::{parse_crops, parse_enemies, parse_items, parse_shops, parse_species, ContentError, EnemyData, EnemyDef, ShopDb};
 pub use creature::{capture_chance, Creature, Ranch, RanchError, RanchReport, SpeciesDb, SpeciesDef, COMPANION_BOND, MAX_BOND, MAX_PRODUCTS};
-pub use shop::{Listing, Shop, ShopError, Wallet, MAX_GOLD};
+pub use shop::{Hours, Listing, Shop, ShopError, Wallet, MAX_GOLD};
 pub use skills::{xp_to_next, SkillDb, SkillDef, SkillError, Skills};
 pub use mover::TopDownMover;
 pub use objects::{MapObjects, ObjectError, Prop, Spawn, Warp};

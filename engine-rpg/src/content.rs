@@ -18,17 +18,18 @@
 //!   "enemies": [ { "id": "slime", "name": "Slime", "hp": 10, "attack": 4, "defense": 0,
 //!                  "speed": 3, "xp": 6, "art": ["....", "..g.", ".gg.", "...."] } ] }
 //! { "shops": [ { "id": "general", "name": "General Store",
-//!                "listings": [ { "item": "potion", "price": 40, "seasons": ["spring"] } ] } ] }
+//!                "listings": [ { "item": "potion", "price": 40, "seasons": ["spring"] } ],
+//!                "hours": { "open": "08:00", "close": "18:00", "closed": ["sunday"] } } ] }
 //! ```
 
 use std::fmt;
 
 use engine_tiled::json::{self, Value};
 
-use crate::calendar::Season;
+use crate::calendar::{Season, Weekday};
 use crate::farm::{CropDb, CropDef};
 use crate::inventory::{ItemDb, ItemDef};
-use crate::shop::{Listing, Shop};
+use crate::shop::{Hours, Listing, Shop};
 use crate::creature::{SpeciesDb, SpeciesDef};
 
 /// A content file could not be read; the message says where and why.
@@ -119,6 +120,43 @@ impl<'a> Obj<'a> {
         }
         Ok(Some(seasons))
     }
+}
+
+/// "8:00", "08:00" or "24:00" as minutes since midnight.
+fn parse_time(place: &str, key: &str, text: &str) -> Result<u32> {
+    let bad = || ContentError(format!("{place}: '{key}' must be a time like \"08:00\" (24-hour clock), not '{text}'"));
+    let (h, m) = text.split_once(':').ok_or_else(bad)?;
+    if h.is_empty() || h.len() > 2 || m.len() != 2 || !h.chars().chain(m.chars()).all(|c| c.is_ascii_digit()) {
+        return Err(bad());
+    }
+    let (h, m): (u32, u32) = (h.parse().map_err(|_| bad())?, m.parse().map_err(|_| bad())?);
+    if m > 59 || h > 24 || (h == 24 && m != 0) {
+        return Err(bad());
+    }
+    Ok(h * 60 + m)
+}
+
+/// `{ "open": "08:00", "close": "18:00", "closed": ["sunday"] }`.
+fn parse_hours(o: &Obj, value: &Value) -> Result<Hours> {
+    let place = format!("{}, hours", o.place);
+    let h = Obj::new(value, place.clone(), &["open", "close", "closed"])?;
+    let open = parse_time(&place, "open", &h.str("open")?)?;
+    let close = parse_time(&place, "close", &h.str("close")?)?;
+    let mut hours = Hours::new(open, close).map_err(|e| ContentError(format!("{place}: {e}")))?;
+    if let Some(list) = h.value.get("closed") {
+        let list = list.as_array().ok_or_else(|| ContentError(format!("{place}: 'closed' must be a list of weekday names")))?;
+        let mut days: Vec<Weekday> = Vec::new();
+        for entry in list {
+            let name = entry.as_str().ok_or_else(|| ContentError(format!("{place}: 'closed' must hold weekday names")))?;
+            let day = Weekday::from_name(name).ok_or_else(|| ContentError(format!("{place}: '{name}' is not a weekday (monday to sunday)")))?;
+            if days.contains(&day) {
+                return fail(format!("{place}: weekday '{name}' is listed twice"));
+            }
+            days.push(day);
+        }
+        hours = hours.closed_on(&days);
+    }
+    Ok(hours)
 }
 
 /// Parses `text` and returns the list stored under `key`.
@@ -354,7 +392,8 @@ impl ShopDb {
     }
 }
 
-/// Shops: `{ "shops": [ {id, name, listings: [ {item, price, seasons?} ]} ] }`.
+/// Shops: `{ "shops": [ {id, name, listings: [ {item, price, seasons?} ], hours?} ] }`,
+/// where `hours` is `{open, close, closed?}` (24-hour times, weekday names).
 /// Listed items are checked against `items`.
 pub fn parse_shops(text: &str, items: &ItemDb) -> Result<ShopDb> {
     let file = "shops.json";
@@ -362,7 +401,7 @@ pub fn parse_shops(text: &str, items: &ItemDb) -> Result<ShopDb> {
     let mut shops: Vec<(String, Shop)> = Vec::new();
     for (i, v) in root_list(file, &root, "shops")?.iter().enumerate() {
         let place = format!("{file}, shop {}", i + 1);
-        let o = Obj::new(v, place.clone(), &["id", "name", "listings"])?;
+        let o = Obj::new(v, place.clone(), &["id", "name", "listings", "hours"])?;
         let id = o.str("id")?;
         let o = Obj { value: o.value, place: format!("{place} '{id}'") };
         if shops.iter().any(|(other, _)| *other == id) {
@@ -377,7 +416,10 @@ pub fn parse_shops(text: &str, items: &ItemDb) -> Result<ShopDb> {
             }
             listings.push(listing);
         }
-        let shop = Shop::new(items, &o.str("name")?, listings).map_err(|e| ContentError(format!("{}: {e}", o.place)))?;
+        let mut shop = Shop::new(items, &o.str("name")?, listings).map_err(|e| ContentError(format!("{}: {e}", o.place)))?;
+        if let Some(hours) = o.value.get("hours") {
+            shop = shop.with_hours(parse_hours(&o, hours)?);
+        }
         shops.push((id, shop));
     }
     Ok(ShopDb { shops })
@@ -503,6 +545,34 @@ mod tests {
         assert_eq!(general.stock(Season::Spring).len(), 2);
         assert_eq!(general.stock(Season::Winter).len(), 1);
         assert!(db.get("nowhere").is_none());
+    }
+
+    #[test]
+    fn opening_hours_are_read_and_optional() {
+        let items = items();
+        let with = SHOPS.replace("\"name\":\"General Store\",", "\"name\":\"General Store\",\"hours\":{\"open\":\"8:00\",\"close\":\"18:30\",\"closed\":[\"Sunday\",\"monday\"]},");
+        let db = parse_shops(&with, &items).unwrap();
+        let hours = db.get("general").unwrap().hours().unwrap();
+        assert_eq!(hours.text(), "8:00 AM to 6:30 PM, closed Monday and Sunday");
+        assert!(db.get("empty").unwrap().hours().is_none(), "no hours means always open");
+    }
+
+    #[test]
+    fn opening_hour_mistakes_are_reported() {
+        let items = items();
+        let with = |hours: &str| SHOPS.replace("\"name\":\"General Store\",", &format!("\"name\":\"General Store\",\"hours\":{hours},"));
+        let e = |hours: &str| err(parse_shops(&with(hours), &items));
+        assert!(e(r#"{"open":"8am","close":"18:00"}"#).contains("must be a time"));
+        assert!(e(r#"{"open":"08:60","close":"18:00"}"#).contains("must be a time"));
+        assert!(e(r#"{"open":"08:00","close":"24:30"}"#).contains("must be a time"));
+        assert!(e(r#"{"open":"18:00","close":"08:00"}"#).contains("make no sense"));
+        assert!(e(r#"{"open":"08:00","close":"08:00"}"#).contains("make no sense"));
+        assert!(e(r#"{"open":"08:00"}"#).contains("missing 'close'"));
+        assert!(e(r#"{"open":"08:00","close":"18:00","closd":[]}"#).contains("unknown field 'closd'"));
+        assert!(e(r#"{"open":"08:00","close":"18:00","closed":["someday"]}"#).contains("not a weekday"));
+        assert!(e(r#"{"open":"08:00","close":"18:00","closed":["sunday","Sunday"]}"#).contains("listed twice"));
+        assert!(e(r#"{"open":"08:00","close":"18:00","closed":"sunday"}"#).contains("must be a list"));
+        assert!(parse_shops(&with(r#"{"open":"08:00","close":"24:00"}"#), &items).is_ok(), "closing at midnight is allowed");
     }
 
     #[test]

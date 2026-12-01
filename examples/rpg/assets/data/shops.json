@@ -3,6 +3,7 @@
     {
       "id": "general",
       "name": "General Store",
+      "hours": { "open": "08:00", "close": "20:00", "closed": ["sunday"] },
       "listings": [
         { "item": "turnip_seed", "price": 20, "seasons": ["spring"] },
         { "item": "tomato_seed", "price": 30, "seasons": ["summer"] },
@@ -15,6 +16,7 @@
     {
       "id": "forager",
       "name": "Forager's Stall",
+      "hours": { "open": "07:00", "close": "16:00", "closed": ["wednesday"] },
       "listings": [
         { "item": "mushroom", "price": 25 },
         { "item": "berry", "price": 14 },

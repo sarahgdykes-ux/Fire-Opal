@@ -856,8 +856,15 @@ impl RpgGame {
         let Some(i) = self.npc_in_front() else {
             return false;
         };
-        let script = self.area.npcs[i].script.clone();
+        let mut script = self.area.npcs[i].script.clone();
         self.talk_shop = self.area.npcs[i].shop.clone();
+        // A shopkeeper outside opening hours only says when to come back.
+        if let Some(notice) = self.talk_shop.as_deref().and_then(|id| shops::shop(&self.assets.db, id)).and_then(|shop| shop.closed_notice(&self.calendar)) {
+            if let Ok(closed) = Script::from_pages(&self.area.npcs[i].name, &notice) {
+                script = closed;
+                self.talk_shop = None;
+            }
+        }
         self.talk = Some(Conversation::start(script, dialogue_wrap(window_width)));
         self.prompt_npc = None;
         true
@@ -2977,12 +2984,52 @@ mod tests {
     #[test]
     fn talking_to_the_merchant_ends_in_the_shop() {
         let mut game = RpgGame::new();
+        game.calendar = Calendar::at(0, 6 * 60); // noon on a Monday
         stand_below(&mut game, "Merchant");
         assert!(game.start_talk(800.0));
         assert!(game.shop.is_none(), "the greeting comes first");
         talk_through(&mut game);
         assert!(game.shop.is_some());
         assert!(game.talk_shop.is_none());
+    }
+
+    #[test]
+    fn a_closed_shop_gets_a_closed_sign_instead_of_a_greeting_and_a_shop() {
+        let mut game = RpgGame::new();
+        stand_below(&mut game, "Merchant");
+        // A new game starts at 6:00 AM, before the General Store opens.
+        assert!(game.start_talk(800.0));
+        assert!(game.talk_shop.is_none(), "no shop to open");
+        talk_through(&mut game);
+        assert!(game.shop.is_none(), "the shop stays shut");
+
+        // Sunday at noon: closed all day.
+        game.calendar = Calendar::at(6, 6 * 60);
+        assert!(game.start_talk(800.0));
+        assert!(game.talk_shop.is_none());
+        talk_through(&mut game);
+        assert!(game.shop.is_none());
+
+        // Saturday at noon: open, with the usual greeting.
+        game.calendar = Calendar::at(5, 6 * 60);
+        assert!(game.start_talk(800.0));
+        assert_eq!(game.talk_shop.as_deref(), Some("general"));
+        talk_through(&mut game);
+        assert!(game.shop.is_some());
+    }
+
+    #[test]
+    fn every_shop_in_the_data_has_sensible_hours_the_player_can_meet() {
+        let db = items::item_db();
+        let general = shops::shop(&db, "general").unwrap();
+        // The player wakes at 6:00 AM; the day is long enough to shop in before bed.
+        assert!(!general.is_open(&Calendar::at(0, 0)), "the General Store opens after the player wakes");
+        assert!(general.is_open(&Calendar::at(0, 6 * 60)), "open at noon on a Monday");
+        let forager = shops::shop(&db, "forager").unwrap();
+        for day in 0..7 {
+            let open_days = (0..DAY_MINUTES).step_by(30).any(|m| forager.is_open(&Calendar::at(day, m)));
+            assert_eq!(open_days, day % 7 != 2, "the Forager is closed on Wednesdays only (day {day})");
+        }
     }
 
     #[test]

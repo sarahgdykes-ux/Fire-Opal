@@ -7,7 +7,7 @@
 use std::collections::HashSet;
 use std::fmt;
 
-use crate::calendar::Season;
+use crate::calendar::{clock_label, Calendar, Season, Weekday};
 use crate::inventory::{Inventory, ItemDb};
 use crate::save::{SaveData, SaveError};
 
@@ -113,11 +113,64 @@ impl Listing {
     }
 }
 
+/// When a shop is open: between two times of day, except on some weekdays.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Hours {
+    open: u32,
+    close: u32,
+    closed_days: Vec<Weekday>,
+}
+
+impl Hours {
+    /// Open from `open` until `close`, both in minutes since midnight
+    /// (`close` may be 1440, midnight). `open` must come before `close`.
+    pub fn new(open: u32, close: u32) -> Result<Hours, ShopError> {
+        if close > 24 * 60 || open >= close {
+            return refuse(format!(
+                "opening hours {} to {} make no sense (open must be before close, within one day)",
+                clock_label(open),
+                clock_label(close)
+            ));
+        }
+        Ok(Hours { open, close, closed_days: Vec::new() })
+    }
+
+    /// Shut all day on these weekdays.
+    pub fn closed_on(mut self, days: &[Weekday]) -> Hours {
+        for d in days {
+            if !self.closed_days.contains(d) {
+                self.closed_days.push(*d);
+            }
+        }
+        self
+    }
+
+    /// Open at `minute` (since midnight) on `day`? Opens on the dot and
+    /// shuts on the dot: 8:00 is open, 18:00 is not, if those are the hours.
+    pub fn is_open(&self, day: Weekday, minute: u32) -> bool {
+        !self.closed_days.contains(&day) && (self.open..self.close).contains(&minute)
+    }
+
+    /// "8:00 AM to 6:00 PM, closed Sunday".
+    pub fn text(&self) -> String {
+        let mut text = format!("{} to {}", clock_label(self.open), clock_label(self.close));
+        if !self.closed_days.is_empty() {
+            let mut days = self.closed_days.clone();
+            days.sort_by_key(|d| Weekday::ALL.iter().position(|a| a == d));
+            let names: Vec<&str> = days.iter().map(|d| d.name()).collect();
+            text.push_str(", closed ");
+            text.push_str(&names.join(" and "));
+        }
+        text
+    }
+}
+
 /// A shop: sells its listings, buys anything that has a value.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Shop {
     pub name: String,
     listings: Vec<Listing>,
+    hours: Option<Hours>,
 }
 
 impl Shop {
@@ -135,7 +188,31 @@ impl Shop {
                 return refuse(format!("{name} lists '{}' twice", l.item));
             }
         }
-        Ok(Shop { name: name.to_string(), listings })
+        Ok(Shop { name: name.to_string(), listings, hours: None })
+    }
+
+    /// Gives the shop opening hours (without them it is always open).
+    pub fn with_hours(mut self, hours: Hours) -> Shop {
+        self.hours = Some(hours);
+        self
+    }
+
+    pub fn hours(&self) -> Option<&Hours> {
+        self.hours.as_ref()
+    }
+
+    /// Whether the doors are open at this moment on `calendar`.
+    pub fn is_open(&self, calendar: &Calendar) -> bool {
+        self.hours.as_ref().map_or(true, |h| h.is_open(calendar.weekday(), calendar.hour() * 60 + calendar.minute()))
+    }
+
+    /// What a closed sign says, or `None` if the shop is open.
+    pub fn closed_notice(&self, calendar: &Calendar) -> Option<String> {
+        if self.is_open(calendar) {
+            return None;
+        }
+        let hours = self.hours.as_ref()?;
+        Some(format!("The {} is closed.\n\nCome back during opening hours: {}.", self.name, hours.text()))
     }
 
     /// What is on the shelves in `season`, in listing order.
@@ -408,5 +485,54 @@ mod tests {
             let sell = shop.sell_price(&db, &l.item).unwrap_or(0);
             assert!(l.price > sell, "{}: buy {} vs sell {sell}", l.item, l.price);
         }
+    }
+
+    #[test]
+    fn hours_open_on_the_dot_and_shut_on_the_dot() {
+        let h = Hours::new(8 * 60, 18 * 60).unwrap();
+        assert!(!h.is_open(Weekday::Monday, 7 * 60 + 59));
+        assert!(h.is_open(Weekday::Monday, 8 * 60));
+        assert!(h.is_open(Weekday::Monday, 17 * 60 + 59));
+        assert!(!h.is_open(Weekday::Monday, 18 * 60));
+    }
+
+    #[test]
+    fn closed_days_are_shut_all_day_and_hours_must_make_sense() {
+        let h = Hours::new(8 * 60, 18 * 60).unwrap().closed_on(&[Weekday::Sunday, Weekday::Sunday]);
+        assert!(!h.is_open(Weekday::Sunday, 12 * 60));
+        assert!(h.is_open(Weekday::Saturday, 12 * 60));
+        assert_eq!(h.text(), "8:00 AM to 6:00 PM, closed Sunday");
+        assert!(Hours::new(18 * 60, 8 * 60).is_err());
+        assert!(Hours::new(60, 60).is_err());
+        assert!(Hours::new(0, 24 * 60 + 1).is_err());
+        assert_eq!(Hours::new(0, 24 * 60).unwrap().text(), "12:00 AM to 12:00 AM");
+    }
+
+    #[test]
+    fn a_shop_without_hours_is_always_open_and_one_with_hours_follows_the_clock() {
+        let db = db();
+        let always = shop(&db);
+        assert!(always.is_open(&Calendar::at(0, 0)));
+        assert_eq!(always.closed_notice(&Calendar::at(0, 0)), None);
+
+        let timed = shop(&db).with_hours(Hours::new(8 * 60, 18 * 60).unwrap().closed_on(&[Weekday::Sunday]));
+        // Day 0 is a Monday and the day starts at 6:00 AM.
+        assert!(!timed.is_open(&Calendar::at(0, 0)), "6:00 AM is before opening");
+        assert!(timed.is_open(&Calendar::at(0, 2 * 60)), "8:00 AM");
+        assert!(!timed.is_open(&Calendar::at(0, 12 * 60)), "6:00 PM");
+        assert!(!timed.is_open(&Calendar::at(6, 4 * 60)), "Sunday noon");
+        let notice = timed.closed_notice(&Calendar::at(6, 4 * 60)).unwrap();
+        assert!(notice.contains("Store is closed") && notice.contains("8:00 AM to 6:00 PM, closed Sunday"), "{notice}");
+        assert!(timed.closed_notice(&Calendar::at(0, 4 * 60)).is_none());
+    }
+
+    #[test]
+    fn clock_labels_read_naturally() {
+        assert_eq!(clock_label(0), "12:00 AM");
+        assert_eq!(clock_label(8 * 60), "8:00 AM");
+        assert_eq!(clock_label(12 * 60 + 5), "12:05 PM");
+        assert_eq!(clock_label(18 * 60 + 30), "6:30 PM");
+        assert_eq!(Weekday::from_name("sunday"), Some(Weekday::Sunday));
+        assert_eq!(Weekday::from_name("Someday"), None);
     }
 }
