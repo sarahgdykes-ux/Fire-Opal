@@ -1,20 +1,14 @@
 //! The game's tameable species. A species shares its id with the enemy kind
 //! it comes from (see `enemies.rs`, which sets how easy each is to tame).
 
-use engine_rpg::{ItemDb, SpeciesDb, SpeciesDef};
+use engine_rpg::{ItemDb, SpeciesDb};
 
 /// How many creatures the ranch holds.
 pub const RANCH_CAPACITY: usize = 4;
 
+/// The species, read from `assets/data/species.json`.
 pub fn species_db(items: &ItemDb) -> SpeciesDb {
-    SpeciesDb::new(
-        items,
-        vec![
-            SpeciesDef::new("slime", "Slime", 0.7, "apple", "slime_jelly").with_fighter(14, 4, 0, 3),
-            SpeciesDef::new("bat", "Bat", 0.45, "turnip", "bat_down").with_fighter(9, 5, 0, 7),
-        ],
-    )
-    .expect("the species definitions are valid")
+    engine_rpg::parse_species(include_str!("../assets/data/species.json"), items).unwrap_or_else(|e| panic!("{e}"))
 }
 
 #[cfg(test)]

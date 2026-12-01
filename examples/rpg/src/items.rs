@@ -2,24 +2,11 @@
 
 use engine::{SpriteSheet, Texture};
 use engine_core::Color;
-use engine_rpg::{ItemDb, ItemDef};
+use engine_rpg::ItemDb;
 
+/// The items, read from `assets/data/items.json` (the pictures are `icon` numbers into [`make_item_sheet`]).
 pub fn item_db() -> ItemDb {
-    ItemDb::new(vec![
-        ItemDef::new("apple", "Apple", "A crisp red apple.").with_max_stack(9).with_icon(0).with_heal(5).with_value(4),
-        ItemDef::new("potion", "Potion", "Smells faintly of mint.").with_max_stack(5).with_icon(1).with_heal(20).with_value(20),
-        ItemDef::new("old_key", "Old Key", "Opens something, somewhere.").with_max_stack(1).with_icon(2),
-        ItemDef::new("turnip_seed", "Turnip Seeds", "Plant in spring. Ripe in 4 days.").with_icon(3).with_value(10),
-        ItemDef::new("tomato_seed", "Tomato Seeds", "Plant in summer. Ripe in 6 days, then again every 3.").with_icon(4).with_value(15),
-        ItemDef::new("pumpkin_seed", "Pumpkin Seeds", "Plant in autumn. Ripe in 8 days.").with_icon(5).with_value(30),
-        ItemDef::new("turnip", "Turnip", "Crunchy and a little bitter.").with_icon(6).with_heal(6).with_value(45),
-        ItemDef::new("tomato", "Tomato", "Sun-warm and juicy.").with_icon(7).with_heal(8).with_value(35),
-        ItemDef::new("pumpkin", "Pumpkin", "Heavy, sweet and filling.").with_icon(8).with_heal(14).with_value(140),
-        ItemDef::new("treat", "Treat", "Wild creatures find these hard to resist. Used to tame.").with_icon(9).with_value(6),
-        ItemDef::new("slime_jelly", "Slime Jelly", "Wobbly, sweet and oddly useful.").with_icon(10).with_value(25),
-        ItemDef::new("bat_down", "Bat Down", "Impossibly soft.").with_icon(11).with_value(60),
-    ])
-    .expect("the item definitions are valid")
+    engine_rpg::parse_items(include_str!("../assets/data/items.json")).unwrap_or_else(|e| panic!("{e}"))
 }
 
 const ICON: u32 = 16;
@@ -114,4 +101,28 @@ pub fn make_item_sheet() -> SpriteSheet {
     put(&mut tex, 11, 6, 6, 3, 2, Color::new(0.75, 0.65, 0.85, 1.0));
 
     SpriteSheet::new(tex, ICON, ICON)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_item_has_a_picture_and_pictures_are_not_shared_by_accident() {
+        let db = item_db();
+        let sheet = make_item_sheet();
+        let mut used = std::collections::HashSet::new();
+        for item in db.iter() {
+            assert!((item.icon as usize) < sheet.frame_count(), "'{}' uses icon {} but the sheet has {}", item.id, item.icon, sheet.frame_count());
+            assert!(used.insert(item.icon), "'{}' shares icon {} with another item", item.id, item.icon);
+        }
+    }
+
+    #[test]
+    fn the_data_file_matches_what_the_game_expects_by_name() {
+        let db = item_db();
+        for id in ["treat", "apple", "turnip", "slime_jelly"] {
+            assert!(db.get(id).is_some(), "items.json must define '{id}' (the game refers to it)");
+        }
+    }
 }

@@ -1,0 +1,16 @@
+{
+  "items": [
+    {"id": "apple", "name": "Apple", "description": "A crisp red apple.", "max_stack": 9, "icon": 0, "heal": 5, "value": 4},
+    {"id": "potion", "name": "Potion", "description": "Smells faintly of mint.", "max_stack": 5, "icon": 1, "heal": 20, "value": 20},
+    {"id": "old_key", "name": "Old Key", "description": "Opens something, somewhere.", "max_stack": 1, "icon": 2},
+    {"id": "turnip_seed", "name": "Turnip Seeds", "description": "Plant in spring. Ripe in 4 days.", "icon": 3, "value": 10},
+    {"id": "tomato_seed", "name": "Tomato Seeds", "description": "Plant in summer. Ripe in 6 days, then again every 3.", "icon": 4, "value": 15},
+    {"id": "pumpkin_seed", "name": "Pumpkin Seeds", "description": "Plant in autumn. Ripe in 8 days.", "icon": 5, "value": 30},
+    {"id": "turnip", "name": "Turnip", "description": "Crunchy and a little bitter.", "icon": 6, "heal": 6, "value": 45},
+    {"id": "tomato", "name": "Tomato", "description": "Sun-warm and juicy.", "icon": 7, "heal": 8, "value": 35},
+    {"id": "pumpkin", "name": "Pumpkin", "description": "Heavy, sweet and filling.", "icon": 8, "heal": 14, "value": 140},
+    {"id": "treat", "name": "Treat", "description": "Wild creatures find these hard to resist. Used to tame.", "icon": 9, "value": 6},
+    {"id": "slime_jelly", "name": "Slime Jelly", "description": "Wobbly, sweet and oddly useful.", "icon": 10, "value": 25},
+    {"id": "bat_down", "name": "Bat Down", "description": "Impossibly soft.", "icon": 11, "value": 60}
+  ]
+}
