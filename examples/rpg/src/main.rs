@@ -614,7 +614,7 @@ fn draw_pause(
                 );
                 renderer.draw_rect(bar, Color::WHITE);
                 renderer.draw_text(x + 176, y + 21, &xp_line, Color::new(0.8, 0.8, 0.8, 1.0), 1);
-                renderer.draw_text(x + 8, y + 36, &progression::perk_text(&def.id, level), Color::new(0.8, 0.9, 1.0, 1.0), 1);
+                renderer.draw_text(x + 8, y + 36, &def.perk_text(level), Color::new(0.8, 0.9, 1.0, 1.0), 1);
                 y += 64;
             }
         }
@@ -934,7 +934,7 @@ impl RpgGame {
             }
             let (item, on_ground) = (self.area.pickups[i].item.clone(), self.area.pickups[i].qty);
             let forage = self.area.pickups[i].forage;
-            let bonus = if forage { progression::forage_bonus(self.skills.level(progression::FORAGING)) } else { 0 };
+            let bonus = if forage { progression::forage_bonus(&self.skill_db, self.skills.level(progression::FORAGING)) } else { 0 };
             let qty = on_ground + bonus;
             let name = self.assets.db.get(&item).map_or(item.clone(), |d| d.name.clone());
             match self.inventory.add(&self.assets.db, &item, qty) {
@@ -953,7 +953,10 @@ impl RpgGame {
                         i += 1;
                         format!("Picked up {name} x{taken}")
                     };
-                    let message = if forage { self.with_xp(message, progression::FORAGING, progression::XP_FORAGE) } else { message };
+                    let message = if forage { {
+                        let xp = progression::xp(&self.skill_db, progression::FORAGING, "forage");
+                        self.with_xp(message, progression::FORAGING, xp)
+                    } } else { message };
                     self.show_toast(message);
                 }
                 Err(e) => {
@@ -1062,10 +1065,11 @@ impl RpgGame {
     fn award(&mut self, skill: &str, xp: u32) -> Option<String> {
         let levels = self.skills.gain(skill, xp).ok()?;
         let reached = *levels.last()?;
-        let name = self.skill_db.get(skill).map_or(skill, |d| d.name.as_str());
+        let def = self.skill_db.get(skill);
+        let name = def.map_or(skill, |d| d.name.as_str());
         let mut line = format!("{name} level {reached}!");
         for level in levels {
-            if let Some(unlock) = progression::unlock_text(skill, level) {
+            if let Some(unlock) = def.and_then(|d| d.unlock_text(level)) {
                 line.push(' ');
                 line.push_str(&unlock);
             }
@@ -1091,12 +1095,13 @@ impl RpgGame {
         match self.tool {
             Tool::Hoe => {
                 self.farm.till(&map, tile).map_err(|e| e.0)?;
-                Ok(self.with_xp("Tilled the soil.".to_string(), progression::FARMING, progression::XP_TILL))
+                let xp = progression::xp(&self.skill_db, progression::FARMING, "till");
+                Ok(self.with_xp("Tilled the soil.".to_string(), progression::FARMING, xp))
             }
             Tool::WateringCan => {
                 let has_crop = self.farm.plot(&map, tile).is_some_and(|p| p.crop.is_some());
                 self.farm.water(&map, tile).map_err(|e| e.0)?;
-                let xp = if has_crop { progression::XP_WATER_CROP } else { 0 };
+                let xp = if has_crop { progression::xp(&self.skill_db, progression::FARMING, "water") } else { 0 };
                 Ok(self.with_xp("Watered.".to_string(), progression::FARMING, xp))
             }
             Tool::Seeds => {
@@ -1106,14 +1111,15 @@ impl RpgGame {
                 }
                 self.farm.plant(&self.crops, &map, tile, &def.id, self.calendar.season()).map_err(|e| e.0)?;
                 self.inventory.remove(&def.seed_item, 1);
-                Ok(self.with_xp(format!("Planted {}.", def.name), progression::FARMING, progression::XP_PLANT))
+                let xp = progression::xp(&self.skill_db, progression::FARMING, "plant");
+                Ok(self.with_xp(format!("Planted {}.", def.name), progression::FARMING, xp))
             }
             Tool::Hand => {
                 let Some((item, qty)) = self.farm.ripe_yield(&self.crops, &map, tile) else {
                     // Not ripe or nothing there: harvesting says which.
                     return Err(self.farm.harvest(&self.crops, &map, tile).err().map_or_else(|| "Nothing happened.".to_string(), |e| e.0));
                 };
-                let qty = qty + progression::harvest_bonus(self.skills.level(progression::FARMING));
+                let qty = qty + progression::harvest_bonus(&self.skill_db, self.skills.level(progression::FARMING));
                 let room = self.inventory.room_for(&self.assets.db, &item).map_err(|e| e.to_string())?;
                 if room < qty {
                     return Err("Your bag is full.".to_string());
@@ -1127,7 +1133,8 @@ impl RpgGame {
                 self.farm.harvest(&self.crops, &map, tile).map_err(|e| e.0)?;
                 self.inventory.add(&self.assets.db, &item, qty).map_err(|e| e.to_string())?;
                 let name = self.assets.db.get(&item).map_or(item.clone(), |d| d.name.clone());
-                Ok(self.with_xp(format!("Harvested {name} x{qty}."), progression::FARMING, progression::harvest_xp(days)))
+                let xp = progression::harvest_xp(&self.skill_db, days);
+                Ok(self.with_xp(format!("Harvested {name} x{qty}."), progression::FARMING, xp))
             }
         }
     }
@@ -2778,6 +2785,30 @@ mod tests {
 
     use progression::{FARMING, FORAGING};
 
+    /// What the data file says `action` earns in `skill`.
+    fn xp_of(game: &RpgGame, skill: &str, action: &str) -> u32 {
+        progression::xp(&game.skill_db, skill, action)
+    }
+
+    #[test]
+    fn experience_and_perks_follow_the_skill_data() {
+        use engine_rpg::{SkillDb, SkillDef};
+        let mut game = RpgGame::new();
+        give(&mut game, "turnip_seed", 1);
+        // A different data file: tilling is worth 7 and harvests pay +1 from level 2.
+        game.skill_db = SkillDb::new(vec![
+            SkillDef::new(FARMING, "Farming").with_perk("harvest", &[2]).with_xp("till", 7).with_xp("water", 1).with_xp("plant", 1).with_xp("harvest", 1),
+            SkillDef::new(FORAGING, "Foraging").with_perk("pickup", &[2]).with_xp("forage", 1),
+        ])
+        .unwrap();
+        aim_at(&mut game, PLOT);
+        game.select_tool(Tool::Hoe);
+        game.use_tool().unwrap();
+        assert_eq!(game.skills.xp(FARMING), 7, "tilling pays what the file says");
+        game.skills.gain(FARMING, 1_000).unwrap();
+        assert_eq!(progression::harvest_bonus(&game.skill_db, game.skills.level(FARMING)), 1, "the perk steps at the file's level");
+    }
+
     fn grow_ripe_turnip(game: &mut RpgGame) {
         game.farm.till("village", PLOT).unwrap();
         game.farm.plant(&game.crops, "village", PLOT, "turnip", Season::Spring).unwrap();
@@ -2798,17 +2829,17 @@ mod tests {
         aim_at(&mut game, PLOT);
         game.select_tool(Tool::Hoe);
         game.use_tool().unwrap();
-        assert_eq!(game.skills.xp(FARMING), progression::XP_TILL);
+        assert_eq!(game.skills.xp(FARMING), xp_of(&game, FARMING, "till"));
         game.select_tool(Tool::WateringCan);
         game.use_tool().unwrap(); // bare soil: nothing to look after yet
-        assert_eq!(game.skills.xp(FARMING), progression::XP_TILL, "watering bare soil earns nothing");
+        assert_eq!(game.skills.xp(FARMING), xp_of(&game, FARMING, "till"), "watering bare soil earns nothing");
         game.select_tool(Tool::Seeds);
         game.use_tool().unwrap();
-        assert_eq!(game.skills.xp(FARMING), progression::XP_TILL + progression::XP_PLANT);
+        assert_eq!(game.skills.xp(FARMING), xp_of(&game, FARMING, "till") + xp_of(&game, FARMING, "plant"));
         game.begin_day();
         game.select_tool(Tool::WateringCan);
         game.use_tool().unwrap(); // now there is a crop
-        assert_eq!(game.skills.xp(FARMING), progression::XP_TILL + progression::XP_PLANT + progression::XP_WATER_CROP);
+        assert_eq!(game.skills.xp(FARMING), xp_of(&game, FARMING, "till") + xp_of(&game, FARMING, "plant") + xp_of(&game, FARMING, "water"));
     }
 
     #[test]
@@ -2831,7 +2862,7 @@ mod tests {
         aim_at(&mut game, PLOT);
         game.select_tool(Tool::Hand);
         game.use_tool().unwrap();
-        assert_eq!(game.skills.xp(FARMING), progression::harvest_xp(4));
+        assert_eq!(game.skills.xp(FARMING), progression::harvest_xp(&game.skill_db, 4));
     }
 
     #[test]
@@ -2879,13 +2910,13 @@ mod tests {
         let mut game = RpgGame::new();
         stand_on(&mut game, "apple1");
         game.step(1.0 / 60.0);
-        assert_eq!(game.skills.xp(FORAGING), progression::XP_FORAGE);
+        assert_eq!(game.skills.xp(FORAGING), xp_of(&game, FORAGING, "forage"));
         stand_on(&mut game, "potion1");
         game.step(1.0 / 60.0);
-        assert_eq!(game.skills.xp(FORAGING), progression::XP_FORAGE, "a potion is not foraged");
+        assert_eq!(game.skills.xp(FORAGING), xp_of(&game, FORAGING, "forage"), "a potion is not foraged");
         stand_on(&mut game, "turnipseeds");
         game.step(1.0 / 60.0);
-        assert_eq!(game.skills.xp(FORAGING), progression::XP_FORAGE, "seeds are not foraged");
+        assert_eq!(game.skills.xp(FORAGING), xp_of(&game, FORAGING, "forage"), "seeds are not foraged");
     }
 
     #[test]

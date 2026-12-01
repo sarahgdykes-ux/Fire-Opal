@@ -29,22 +29,78 @@ impl fmt::Display for SkillError {
 
 impl std::error::Error for SkillError {}
 
+/// A bonus that steps up at certain levels: +1 at the first level listed,
+/// +2 at the second, and so on. `what` finishes the sentence "+1 per ...".
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Perk {
+    pub what: String,
+    /// Levels (ascending, each 2 or more) at which the bonus goes up by one.
+    pub levels: Vec<u32>,
+}
+
 /// One kind of skill.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SkillDef {
     pub id: String,
     pub name: String,
     pub max_level: u32,
+    pub perk: Option<Perk>,
+    /// Experience the game awards for each named action (the game decides
+    /// which action names it looks up).
+    pub xp: Vec<(String, u32)>,
 }
 
 impl SkillDef {
     pub fn new(id: &str, name: &str) -> Self {
-        Self { id: id.into(), name: name.into(), max_level: DEFAULT_MAX_LEVEL }
+        Self { id: id.into(), name: name.into(), max_level: DEFAULT_MAX_LEVEL, perk: None, xp: Vec::new() }
     }
 
     pub fn with_max_level(mut self, max_level: u32) -> Self {
         self.max_level = max_level;
         self
+    }
+
+    /// A bonus that rises by one at each of `levels`.
+    pub fn with_perk(mut self, what: &str, levels: &[u32]) -> Self {
+        self.perk = Some(Perk { what: what.into(), levels: levels.to_vec() });
+        self
+    }
+
+    /// Experience for the action called `action`.
+    pub fn with_xp(mut self, action: &str, amount: u32) -> Self {
+        self.xp.push((action.into(), amount));
+        self
+    }
+
+    /// Experience for `action`, or `None` if the skill doesn't define it.
+    pub fn xp_for(&self, action: &str) -> Option<u32> {
+        self.xp.iter().find(|(a, _)| a == action).map(|(_, n)| *n)
+    }
+
+    /// The perk's bonus at `level` (0 without a perk).
+    pub fn bonus(&self, level: u32) -> u32 {
+        self.perk.as_ref().map_or(0, |p| p.levels.iter().filter(|&&l| level >= l).count() as u32)
+    }
+
+    /// What the perk gives at `level` and what comes next, for the skills
+    /// screen ("+1 per harvest. Level 10: +2"). Empty without a perk.
+    pub fn perk_text(&self, level: u32) -> String {
+        let Some(perk) = &self.perk else {
+            return String::new();
+        };
+        let (bonus, next) = (self.bonus(level), perk.levels.iter().copied().find(|&l| l > level));
+        match (bonus, next) {
+            (0, Some(l)) => format!("Level {l}: +1 per {}", perk.what),
+            (b, Some(l)) => format!("+{b} per {}. Level {l}: +{}", perk.what, b + 1),
+            (b, None) => format!("+{b} per {} (best)", perk.what),
+        }
+    }
+
+    /// A line for reaching `level`, if that raises the perk ("Now +1 per harvest!").
+    pub fn unlock_text(&self, level: u32) -> Option<String> {
+        let perk = self.perk.as_ref()?;
+        let after = self.bonus(level);
+        (level > 0 && after > self.bonus(level - 1)).then(|| format!("Now +{after} per {}!", perk.what))
     }
 }
 
@@ -69,6 +125,28 @@ impl SkillDb {
             }
             if !(2..=MAX_LEVEL_LIMIT).contains(&d.max_level) {
                 return Err(SkillError(format!("skill '{}' needs a maximum level of 2 to {MAX_LEVEL_LIMIT}", d.id)));
+            }
+            if let Some(perk) = &d.perk {
+                if perk.what.trim().is_empty() {
+                    return Err(SkillError(format!("skill '{}': the perk needs a description ('what')", d.id)));
+                }
+                if perk.levels.is_empty() {
+                    return Err(SkillError(format!("skill '{}': the perk needs at least one level", d.id)));
+                }
+                if perk.levels.windows(2).any(|w| w[0] >= w[1]) {
+                    return Err(SkillError(format!("skill '{}': perk levels must rise (no repeats)", d.id)));
+                }
+                if perk.levels.iter().any(|l| !(2..=d.max_level).contains(l)) {
+                    return Err(SkillError(format!("skill '{}': perk levels must be between 2 and its maximum level {}", d.id, d.max_level)));
+                }
+            }
+            for (j, (action, _)) in d.xp.iter().enumerate() {
+                if action.is_empty() || !action.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_') {
+                    return Err(SkillError(format!("skill '{}': experience action '{action}' must be lowercase letters, digits or '_'", d.id)));
+                }
+                if d.xp[..j].iter().any(|(a, _)| a == action) {
+                    return Err(SkillError(format!("skill '{}': experience action '{action}' is listed twice", d.id)));
+                }
             }
         }
         Ok(SkillDb { defs })
@@ -323,5 +401,44 @@ mod tests {
         ok.set("skill.farming.level", 10).unwrap();
         ok.set("skill.farming.xp", 0).unwrap();
         assert!(Skills::load_from(&ok, &db()).is_ok());
+    }
+
+    fn farming() -> SkillDef {
+        SkillDef::new("farming", "Farming").with_perk("harvest", &[5, 10]).with_xp("till", 1).with_xp("harvest", 4)
+    }
+
+    #[test]
+    fn a_perk_steps_up_at_its_levels_and_says_so() {
+        let f = farming();
+        assert_eq!((f.bonus(1), f.bonus(4), f.bonus(5), f.bonus(9), f.bonus(10)), (0, 0, 1, 1, 2));
+        assert_eq!(f.perk_text(1), "Level 5: +1 per harvest");
+        assert_eq!(f.perk_text(5), "+1 per harvest. Level 10: +2");
+        assert_eq!(f.perk_text(10), "+2 per harvest (best)");
+        let levels: Vec<u32> = (1..=10).filter(|&l| f.unlock_text(l).is_some()).collect();
+        assert_eq!(levels, [5, 10]);
+        assert_eq!(f.unlock_text(5).unwrap(), "Now +1 per harvest!");
+        let plain = SkillDef::new("fishing", "Fishing");
+        assert_eq!((plain.bonus(9), plain.perk_text(3), plain.unlock_text(3)), (0, String::new(), None));
+    }
+
+    #[test]
+    fn experience_rewards_are_looked_up_by_action() {
+        let f = farming();
+        assert_eq!((f.xp_for("till"), f.xp_for("harvest"), f.xp_for("dance")), (Some(1), Some(4), None));
+    }
+
+    #[test]
+    fn bad_perks_and_rewards_are_refused() {
+        let bad = |d: SkillDef| SkillDb::new(vec![d]).unwrap_err().0;
+        let base = || SkillDef::new("a", "A");
+        assert!(bad(base().with_perk("", &[3])).contains("needs a description"));
+        assert!(bad(base().with_perk("x", &[])).contains("at least one level"));
+        assert!(bad(base().with_perk("x", &[5, 3])).contains("must rise"));
+        assert!(bad(base().with_perk("x", &[3, 3])).contains("must rise"));
+        assert!(bad(base().with_perk("x", &[1])).contains("between 2 and"));
+        assert!(bad(base().with_max_level(5).with_perk("x", &[6])).contains("between 2 and"));
+        assert!(bad(base().with_xp("Till!", 1)).contains("must be lowercase"));
+        assert!(bad(base().with_xp("till", 1).with_xp("till", 2)).contains("listed twice"));
+        assert!(SkillDb::new(vec![base().with_perk("x", &[2, 10]).with_xp("till", 0)]).is_ok());
     }
 }

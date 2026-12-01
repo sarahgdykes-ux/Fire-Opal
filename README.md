@@ -191,6 +191,16 @@ Going from level L to L+1 takes `20 * L + 10` experience (30, 50, 70, ...), so a
 
 In `examples/rpg` there are two skills (`examples/rpg/src/progression.rs`). **Farming** earns experience from tilling, watering a planted crop, planting and harvesting (more for slower crops), and from level 5 (and 10) each harvest gives +1 (+2). **Foraging** earns experience from pickups marked with a `forage` boolean property in Tiled (the apples), and from level 3 (and 7) those give +1 (+2). Level-ups appear in the message line, and the menu's Skills page shows levels, progress bars and the next perk. Older saves without skills still load.
 
+The skills live in `examples/rpg/assets/data/skills.json`: each has a name, an optional `max_level`, a `perk` (what it gives, and the levels at which the bonus goes up by one) and the experience each action earns:
+
+```json
+{ "id": "farming", "name": "Farming", "max_level": 10,
+  "perk": { "what": "harvest", "levels": [5, 10] },
+  "xp": { "till": 1, "water": 1, "plant": 2, "harvest": 4, "harvest_per_day": 1 } }
+```
+
+Change the numbers freely; the game checks at start-up that the farming skill defines `till`, `water`, `plant` and `harvest` (and a perk) and that foraging defines `forage` (and a perk). In code, `SkillDef::new(..).with_perk("harvest", &[5, 10]).with_xp("till", 1)`, `def.bonus(level)`, `def.perk_text(level)` and `def.unlock_text(level)`. A new skill with its own actions needs game code to award it.
+
 ### Shops and gold
 
 ```rust
@@ -264,14 +274,14 @@ In `examples/rpg` open the ranch (face the barn, **E**) and press **C** on a sli
 
 ### Data-driven content
 
-Items, crops, species, shops and enemies are plain JSON files in `examples/rpg/assets/data/` (`items.json`, `crops.json`, `species.json`, `shops.json`, `enemies.json`), read by `engine_rpg::{parse_items, parse_crops, parse_species, parse_shops, parse_enemies}`. Add an item, change a price or add a shop without touching Rust:
+Items, crops, species, shops, enemies and skills are plain JSON files in `examples/rpg/assets/data/` (`items.json`, `crops.json`, `species.json`, `shops.json`, `enemies.json`, `skills.json`), read by `engine_rpg::{parse_items, parse_crops, parse_species, parse_shops, parse_enemies, parse_skills}`. Add an item, change a price or add a shop without touching Rust:
 
 ```json
 { "items": [ { "id": "apple", "name": "Apple", "description": "A crisp red apple.",
                "max_stack": 9, "icon": 0, "heal": 5, "value": 4 } ] }
 ```
 
-The readers are strict: an unknown field (a typo like `helth`), a wrong type, a bad season name, a duplicate id or an unknown item reference stops the game at start-up with a message naming the file and entry, such as `items.json, item 3 'apple': unknown field 'helth'`. Optional fields (`description`, `max_stack` = 99, `icon`, `heal`, `value`, a crop's `harvest_qty` and `regrow`, a species' `fighter`, a listing's `seasons`) have defaults. Item pictures are still drawn in code; an item's `icon` is its number in that sheet. Skills are still defined in code.
+The readers are strict: an unknown field (a typo like `helth`), a wrong type, a bad season name, a duplicate id or an unknown item reference stops the game at start-up with a message naming the file and entry, such as `items.json, item 3 'apple': unknown field 'helth'`. Optional fields (`description`, `max_stack` = 99, `icon`, `heal`, `value`, a crop's `harvest_qty` and `regrow`, a species' `fighter`, a listing's `seasons`) have defaults. Item pictures are still drawn in code; an item's `icon` is its number in that sheet.
 
 An enemy is its stats plus its picture as text art, drawn with a shared palette (the art must be square, the same size for every enemy, and use only `.` and palette characters):
 

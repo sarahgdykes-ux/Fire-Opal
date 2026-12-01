@@ -1,0 +1,18 @@
+{
+  "skills": [
+    {
+      "id": "farming",
+      "name": "Farming",
+      "max_level": 10,
+      "perk": { "what": "harvest", "levels": [5, 10] },
+      "xp": { "till": 1, "water": 1, "plant": 2, "harvest": 4, "harvest_per_day": 1 }
+    },
+    {
+      "id": "foraging",
+      "name": "Foraging",
+      "max_level": 10,
+      "perk": { "what": "foraged pickup", "levels": [3, 7] },
+      "xp": { "forage": 2 }
+    }
+  ]
+}
