@@ -63,7 +63,7 @@ pub enum Weekday {
 }
 
 impl Weekday {
-    const ALL: [Weekday; 7] = [
+    pub const ALL: [Weekday; 7] = [
         Weekday::Monday,
         Weekday::Tuesday,
         Weekday::Wednesday,
@@ -84,6 +84,24 @@ impl Weekday {
             Weekday::Sunday => "Sunday",
         }
     }
+
+    /// Reads a weekday from its name in any case ("sunday", "Sunday").
+    pub fn from_name(name: &str) -> Option<Weekday> {
+        Weekday::ALL.iter().copied().find(|d| d.name().eq_ignore_ascii_case(name))
+    }
+}
+
+/// "8:00 AM", "12:00 PM", "12:00 AM" for a time given as minutes since
+/// midnight (1440 reads as midnight).
+pub fn clock_label(minutes: u32) -> String {
+    let h = (minutes / 60) % 24;
+    let m = minutes % 60;
+    let suffix = if h < 12 { "AM" } else { "PM" };
+    let h12 = match h % 12 {
+        0 => 12,
+        other => other,
+    };
+    format!("{h12}:{m:02} {suffix}")
 }
 
 /// What day it is and how far through it.
@@ -189,13 +207,7 @@ impl Calendar {
 
     /// "6:00 AM", "12:30 PM", "1:00 AM".
     pub fn clock_text(&self) -> String {
-        let (h, m) = (self.hour(), self.minute());
-        let suffix = if h < 12 { "AM" } else { "PM" };
-        let h12 = match h % 12 {
-            0 => 12,
-            other => other,
-        };
-        format!("{h12}:{m:02} {suffix}")
+        clock_label(self.hour() * 60 + self.minute())
     }
 
     /// "Spring 1, Year 1".
