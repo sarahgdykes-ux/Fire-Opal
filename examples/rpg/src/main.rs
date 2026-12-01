@@ -4,6 +4,8 @@
 //! and trees and NPCs placed as map objects, plus a typewriter dialogue box
 //! with branching choices. Edit the maps in the Tiled editor.
 
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use engine::{
@@ -14,10 +16,12 @@ use engine_core::{Color, Rect, Vec2};
 use engine_graphics::{font::measure_text, Renderer};
 use engine_input::KeyCode;
 use engine_rpg::{
-    find_interaction, wrap_text, y_sort, Conversation, Direction, MapObjects, Node, Script,
-    TopDownMover,
+    find_interaction, wrap_text, y_sort, Conversation, Direction, Inventory, ItemDb, ListMenu,
+    MapObjects, Node, SaveData, SaveError, Script, TopDownMover,
 };
 use engine_tiled::{Properties, TiledMap};
+
+mod items;
 
 /// World units per Tiled pixel: the 16px art is drawn at 2x.
 const SCALE: f32 = 2.0;
@@ -37,6 +41,12 @@ const LINE_HEIGHT: i32 = 20;
 const BOX_MARGIN: f32 = 20.0;
 const BOX_HEIGHT: f32 = 170.0;
 const BOX_PADDING: f32 = 16.0;
+const INVENTORY_SLOTS: usize = 8;
+const SAVE_PATH: &str = "savegame.txt";
+const ITEM_ROWS: usize = 6; // item rows visible in the menu at once
+const PICKUP_SIZE: f32 = 24.0; // world units; walk over it to pick it up
+const TOAST_SECONDS: f32 = 2.5;
+const PAUSE_ENTRIES: [&str; 4] = ["Items", "Save", "Load", "Close"];
 const START_MAP: &str = "village";
 const START_SPAWN: &str = "start";
 
@@ -207,6 +217,28 @@ struct Npc {
 struct Assets {
     tree_texture: Arc<Texture>,
     npc_sheet: SpriteSheet,
+    item_sheet: SpriteSheet,
+    db: ItemDb,
+}
+
+impl Assets {
+    fn load() -> Self {
+        Self {
+            tree_texture: Arc::new(make_tree_texture()),
+            npc_sheet: make_character_sheet(NPC_SHIRT),
+            item_sheet: items::make_item_sheet(),
+            db: items::item_db(),
+        }
+    }
+}
+
+/// An item lying on the ground. Walking over it picks it up.
+struct Pickup {
+    key: String, // "map/name": what a save file remembers as collected
+    item: String,
+    qty: u32,
+    rect: Rect,
+    sprite: Sprite,
 }
 
 /// One loaded map: tiles, objects from its Tiled file, and scenery.
@@ -217,6 +249,7 @@ struct Area {
     trees: Vec<Sprite>,
     trunks: Vec<Rect>, // tree trunks block movement; the foliage does not
     npcs: Vec<Npc>,
+    pickups: Vec<Pickup>,
 }
 
 /// The conversation for an NPC: a code-defined branching script if its `script`
@@ -247,7 +280,8 @@ fn hermit_script() -> Script {
     .expect("the hermit's script is valid")
 }
 
-fn load_area(name: &str, assets: &Assets) -> Result<Area, String> {
+/// `picked` holds the keys of pickups already collected, which are left out.
+fn load_area(name: &str, assets: &Assets, picked: &HashSet<String>) -> Result<Area, String> {
     let (_, text) = MAPS
         .iter()
         .find(|(n, _)| *n == name)
@@ -286,7 +320,43 @@ fn load_area(name: &str, assets: &Assets) -> Result<Area, String> {
             script: npc_script(&prop.name, &prop.properties).map_err(|e| format!("{name}: {e}"))?,
         });
     }
-    Ok(Area { name: name.to_string(), map, objects, trees, trunks, npcs })
+    let mut pickups = Vec::new();
+    for prop in objects.props_of("pickup") {
+        let ok_name = !prop.name.is_empty()
+            && prop.name.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || c == '-');
+        if !ok_name {
+            return Err(format!("{name}: a pickup is named '{}'; use lowercase letters, digits, '_' or '-'", prop.name));
+        }
+        let key = format!("{name}/{}", prop.name);
+        if picked.contains(&key) {
+            continue;
+        }
+        let item = prop
+            .properties
+            .get_str("item")
+            .ok_or_else(|| format!("{name}: pickup '{}' needs an 'item' property", prop.name))?;
+        let def = assets
+            .db
+            .get(item)
+            .ok_or_else(|| format!("{name}: pickup '{}' uses unknown item '{item}'", prop.name))?;
+        let qty = prop.properties.get_f64("qty").unwrap_or(1.0);
+        if qty < 1.0 || qty.fract() != 0.0 || qty > 999.0 {
+            return Err(format!("{name}: pickup '{}' has a bad 'qty'", prop.name));
+        }
+        pickups.push(Pickup {
+            key,
+            item: item.to_string(),
+            qty: qty as u32,
+            rect: Rect::from_center(prop.pos, Vec2::splat(PICKUP_SIZE)),
+            sprite: assets
+                .item_sheet
+                .sprite(def.icon as usize)
+                .ok_or_else(|| format!("{name}: item '{item}' has no icon {}", def.icon))?
+                .with_scale(Vec2::new(2.0, 2.0))
+                .with_position(prop.pos),
+        });
+    }
+    Ok(Area { name: name.to_string(), map, objects, trees, trunks, npcs, pickups })
 }
 
 /// The dialogue's wrapping for a window `window_width` pixels wide.
@@ -330,6 +400,103 @@ fn draw_dialogue(renderer: &mut Renderer, talk: &Conversation) {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Screen {
+    Main,
+    Items,
+}
+
+/// The pause menu: a short main list, and the item list under "Items".
+struct Pause {
+    screen: Screen,
+    main: ListMenu,
+    items: ListMenu,
+    notice: String, // result of the last Save / Load, shown at the bottom
+}
+
+impl Pause {
+    fn new(inventory: &Inventory) -> Self {
+        Self {
+            screen: Screen::Main,
+            main: ListMenu::new(PAUSE_ENTRIES.len(), PAUSE_ENTRIES.len()),
+            items: ListMenu::new(inventory.len(), ITEM_ROWS),
+            notice: String::new(),
+        }
+    }
+}
+
+/// What a keypress in the pause menu asks the game to do (decided while the
+/// menu is borrowed, done afterwards).
+enum PauseAction {
+    Nothing,
+    Close,
+    Save,
+    Load,
+}
+
+fn draw_pause(renderer: &mut Renderer, pause: &Pause, inventory: &Inventory, db: &ItemDb) {
+    let (w, h) = (renderer.width() as f32, renderer.height() as f32);
+    let (pw, ph) = (440.0_f32.min(w - 20.0), 320.0_f32.min(h - 20.0));
+    let rect = Rect::from_min_size(Vec2::new((w - pw) / 2.0, (h - ph) / 2.0), Vec2::new(pw, ph));
+    renderer.fill_rect(rect, Color::new(0.05, 0.05, 0.12, 1.0));
+    renderer.draw_rect(rect, Color::WHITE);
+
+    let gold = Color::new(1.0, 0.85, 0.3, 1.0);
+    let x = (rect.min.x + BOX_PADDING) as i32;
+    let mut y = (rect.min.y + 12.0) as i32;
+    match pause.screen {
+        Screen::Main => {
+            renderer.draw_text(x, y, "Menu", gold, TEXT_SCALE);
+            y += 36;
+            for (i, entry) in PAUSE_ENTRIES.iter().enumerate() {
+                let selected = pause.main.selected() == Some(i);
+                let label = format!("{} {entry}", if selected { ">" } else { " " });
+                renderer.draw_text(x + 8, y, &label, if selected { gold } else { Color::WHITE }, TEXT_SCALE);
+                y += LINE_HEIGHT + 4;
+            }
+        }
+        Screen::Items => {
+            renderer.draw_text(x, y, &format!("Items {}/{}", inventory.len(), inventory.capacity()), gold, TEXT_SCALE);
+            y += 32;
+            if inventory.is_empty() {
+                renderer.draw_text(x + 8, y, "(empty)", Color::WHITE, TEXT_SCALE);
+            }
+            if pause.items.more_above() {
+                renderer.draw_text(rect.max.x as i32 - 40, y - 4, "^", Color::WHITE, TEXT_SCALE);
+            }
+            for i in pause.items.visible() {
+                let slot = &inventory.slots()[i];
+                let name = db.get(&slot.item).map_or(slot.item.as_str(), |d| d.name.as_str());
+                let selected = pause.items.selected() == Some(i);
+                let label = format!("{} {name} x{}", if selected { ">" } else { " " }, slot.count);
+                renderer.draw_text(x + 8, y, &label, if selected { gold } else { Color::WHITE }, TEXT_SCALE);
+                y += LINE_HEIGHT;
+            }
+            if pause.items.more_below() {
+                renderer.draw_text(rect.max.x as i32 - 40, rect.min.y as i32 + 32 + (ITEM_ROWS as i32 - 1) * LINE_HEIGHT, "v", Color::WHITE, TEXT_SCALE);
+            }
+            if let Some(slot) = pause.items.selected().and_then(|i| inventory.slots().get(i)) {
+                if let Some(def) = db.get(&slot.item) {
+                    let max_width = pw - 2.0 * BOX_PADDING;
+                    let mut dy = (rect.max.y - 56.0) as i32;
+                    for line in wrap_text(&def.description, max_width, |t| measure_text(t, 1).0 as f32) {
+                        renderer.draw_text(x, dy, &line, Color::new(0.8, 0.8, 0.8, 1.0), 1);
+                        dy += 12;
+                    }
+                }
+            }
+        }
+    }
+    if !pause.notice.is_empty() {
+        renderer.draw_text(x, (rect.max.y - 28.0) as i32, &pause.notice, Color::new(0.6, 1.0, 0.6, 1.0), 1);
+    }
+    let hint = match pause.screen {
+        Screen::Main => "W/S: choose   E: select   Tab: close",
+        Screen::Items => "W/S: choose   Tab: back",
+    };
+    renderer.draw_text(x, (rect.max.y - 14.0) as i32, hint, Color::new(0.6, 0.6, 0.6, 1.0), 1);
+}
+
 struct RpgGame {
     area: Area,
     assets: Assets,
@@ -343,6 +510,11 @@ struct RpgGame {
     talk: Option<Conversation>,
     prompt_npc: Option<usize>, // the NPC in front of the player, if any
     tips: u32,                 // how many pieces of advice the hermit has given
+    inventory: Inventory,
+    picked: HashSet<String>, // keys of pickups already collected, across maps
+    pause: Option<Pause>,
+    toast: Option<(String, f32)>, // a short message and the seconds it has left
+    save_path: PathBuf,
 }
 
 impl RpgGame {
@@ -354,11 +526,8 @@ impl RpgGame {
             .with_pivot(Vec2::new(0.5, 1.0)) // bottom-centre: position is the feet
             .with_scale(Vec2::new(2.0, 2.0));
 
-        let assets = Assets {
-            tree_texture: Arc::new(make_tree_texture()),
-            npc_sheet: make_character_sheet(NPC_SHIRT),
-        };
-        let area = load_area(START_MAP, &assets).expect("the bundled start map is valid");
+        let assets = Assets::load();
+        let area = load_area(START_MAP, &assets, &HashSet::new()).expect("the bundled start map is valid");
         let feet = area.objects.spawn(START_SPAWN).expect("the start map has a 'start' spawn");
         let pos = Vec2::new(feet.x, feet.y - FEET_OFFSET);
         Self {
@@ -374,6 +543,11 @@ impl RpgGame {
             talk: None,
             prompt_npc: None,
             tips: 0,
+            inventory: Inventory::new(INVENTORY_SLOTS),
+            picked: HashSet::new(),
+            pause: None,
+            toast: None,
+            save_path: PathBuf::from(SAVE_PATH),
         }
     }
 
@@ -383,14 +557,17 @@ impl RpgGame {
 
     /// Whether `rect` overlaps a tree trunk or a person.
     fn hits_obstacle(&self, rect: Rect) -> bool {
-        self.area.trunks.iter().any(|t| t.intersects(rect))
-            || self.area.npcs.iter().any(|n| n.rect.intersects(rect))
+        Self::area_blocks(&self.area, rect)
+    }
+
+    fn area_blocks(area: &Area, rect: Rect) -> bool {
+        area.trunks.iter().any(|t| t.intersects(rect)) || area.npcs.iter().any(|n| n.rect.intersects(rect))
     }
 
     /// Switches to map `map` and puts the player at its spawn `spawn`. If the
     /// map or spawn doesn't exist the player stays where they are.
     fn enter(&mut self, map: &str, spawn: &str) -> Result<(), String> {
-        let area = load_area(map, &self.assets)?;
+        let area = load_area(map, &self.assets, &self.picked)?;
         let feet = area
             .objects
             .spawn(spawn)
@@ -446,13 +623,186 @@ impl RpgGame {
         }
     }
 
+    /// Shows `message` for a couple of seconds (keeps the timer if it is already showing).
+    fn show_toast(&mut self, message: String) {
+        if self.toast.as_ref().map_or(true, |(m, _)| *m != message) {
+            self.toast = Some((message, TOAST_SECONDS));
+        }
+    }
+
+    /// Picks up whatever the player is standing on, as far as the bag has room.
+    fn collect_pickups(&mut self) {
+        let body = Self::player_rect_at(self.pos);
+        let mut i = 0;
+        while i < self.area.pickups.len() {
+            if !self.area.pickups[i].rect.intersects(body) {
+                i += 1;
+                continue;
+            }
+            let (item, qty) = (self.area.pickups[i].item.clone(), self.area.pickups[i].qty);
+            let name = self.assets.db.get(&item).map_or(item.clone(), |d| d.name.clone());
+            match self.inventory.add(&self.assets.db, &item, qty) {
+                Ok(left) if left == qty => {
+                    self.show_toast("Your bag is full".to_string());
+                    i += 1;
+                }
+                Ok(0) => {
+                    let pickup = self.area.pickups.remove(i);
+                    self.picked.insert(pickup.key);
+                    self.show_toast(format!("Picked up {name} x{qty}"));
+                }
+                Ok(left) => {
+                    self.area.pickups[i].qty = left; // the rest stays on the ground
+                    self.show_toast(format!("Picked up {name} x{}", qty - left));
+                    i += 1;
+                }
+                Err(e) => {
+                    eprintln!("pickup failed: {e}");
+                    i += 1;
+                }
+            }
+        }
+    }
+
+    fn open_pause(&mut self) {
+        self.pause = Some(Pause::new(&self.inventory));
+    }
+
+    /// One frame of the pause menu. `back` closes the menu (or leaves the item list).
+    fn update_pause(&mut self, confirm: bool, back: bool, up: bool, down: bool) {
+        let inventory_len = self.inventory.len();
+        let action = {
+            let Some(pause) = self.pause.as_mut() else {
+                return;
+            };
+            match pause.screen {
+                Screen::Main => {
+                    if up {
+                        pause.main.prev();
+                    }
+                    if down {
+                        pause.main.next();
+                    }
+                    if back {
+                        PauseAction::Close
+                    } else if confirm {
+                        pause.notice.clear();
+                        match pause.main.selected() {
+                            Some(0) => {
+                                pause.screen = Screen::Items;
+                                pause.items.set_len(inventory_len);
+                                PauseAction::Nothing
+                            }
+                            Some(1) => PauseAction::Save,
+                            Some(2) => PauseAction::Load,
+                            _ => PauseAction::Close,
+                        }
+                    } else {
+                        PauseAction::Nothing
+                    }
+                }
+                Screen::Items => {
+                    if up {
+                        pause.items.prev();
+                    }
+                    if down {
+                        pause.items.next();
+                    }
+                    if back {
+                        pause.screen = Screen::Main;
+                    }
+                    PauseAction::Nothing
+                }
+            }
+        };
+        match action {
+            PauseAction::Nothing => {}
+            PauseAction::Close => self.pause = None,
+            PauseAction::Save => {
+                let notice = match self.save_game(&self.save_path.clone()) {
+                    Ok(()) => "Game saved.".to_string(),
+                    Err(e) => e.to_string(),
+                };
+                if let Some(pause) = self.pause.as_mut() {
+                    pause.notice = notice;
+                }
+            }
+            PauseAction::Load => match self.load_game(&self.save_path.clone()) {
+                Ok(()) => self.show_toast("Game loaded".to_string()), // loading closes the menu
+                Err(e) => {
+                    if let Some(pause) = self.pause.as_mut() {
+                        pause.notice = e.to_string();
+                    }
+                }
+            },
+        }
+    }
+
+    /// Everything worth keeping, as save data.
+    fn to_save(&self) -> Result<SaveData, SaveError> {
+        let mut data = SaveData::new();
+        data.set("map", &self.area.name)?;
+        data.set("pos.x", self.pos.x)?;
+        data.set("pos.y", self.pos.y)?;
+        data.set("facing", self.mover.facing().name())?;
+        data.set("tips", self.tips)?;
+        self.inventory.save_into(&mut data)?;
+        let mut picked: Vec<&String> = self.picked.iter().collect();
+        picked.sort(); // the same game always writes the same file
+        for key in picked {
+            data.set(&format!("picked.{key}"), true)?;
+        }
+        Ok(data)
+    }
+
+    /// Restores a game from save data. Everything is checked first; if
+    /// anything is wrong the game is left exactly as it was.
+    fn apply_save(&mut self, data: &SaveData) -> Result<(), SaveError> {
+        let map = data.require("map")?.to_string();
+        let pos = Vec2::new(data.require_f32("pos.x")?, data.require_f32("pos.y")?);
+        let facing = Direction::from_name(data.require("facing")?)
+            .ok_or_else(|| SaveError("'facing' is not a direction".into()))?;
+        let tips = data.require_u32("tips")?;
+        let inventory = Inventory::load_from(data, &self.assets.db)?;
+        let picked: HashSet<String> =
+            data.keys_with_prefix("picked.").map(|k| k["picked.".len()..].to_string()).collect();
+
+        let area = load_area(&map, &self.assets, &picked).map_err(SaveError)?;
+        let body = Self::player_rect_at(pos);
+        if area.map.overlaps_solid(body) || Self::area_blocks(&area, body) {
+            return Err(SaveError("the saved position is inside a wall or object".into()));
+        }
+
+        self.area = area;
+        self.pos = pos;
+        self.prev_pos = pos;
+        self.mover = TopDownMover::new(WALK_SPEED).with_facing(facing);
+        self.tips = tips;
+        self.inventory = inventory;
+        self.picked = picked;
+        self.talk = None;
+        self.pause = None;
+        self.prompt_npc = None;
+        self.camera_ready = false;
+        Ok(())
+    }
+
+    fn save_game(&self, path: &Path) -> Result<(), SaveError> {
+        self.to_save()?.save_to_file(path)
+    }
+
+    fn load_game(&mut self, path: &Path) -> Result<(), SaveError> {
+        let data = SaveData::load_from_file(path)?;
+        self.apply_save(&data)
+    }
+
     /// Advances the player by one fixed step of `dt` seconds. Each axis is
     /// resolved on its own so the player slides along walls and obstacles.
     /// The player stands still while talking. Ends by following a warp if the
     /// player is standing on one.
     fn step(&mut self, dt: f32) {
         self.prev_pos = self.pos;
-        let input = if self.talk.is_some() { Vec2::ZERO } else { self.input };
+        let input = if self.talk.is_some() || self.pause.is_some() { Vec2::ZERO } else { self.input };
         let motion = self.mover.steer(input) * dt;
 
         let mut rect = Self::player_rect_at(self.pos);
@@ -466,6 +816,7 @@ impl RpgGame {
         let new_pos = rect.center();
         self.mover.report_motion(new_pos - self.pos);
         self.pos = new_pos;
+        self.collect_pickups();
 
         if let Some(warp) = self.area.objects.warp_at(rect).cloned() {
             if let Err(message) = self.enter(&warp.map, &warp.spawn) {
@@ -515,6 +866,8 @@ impl Game for RpgGame {
             .any(|k| keyboard.is_just_pressed(*k));
         let up = [KeyCode::W, KeyCode::Up].iter().any(|k| keyboard.is_just_pressed(*k));
         let down = [KeyCode::S, KeyCode::Down].iter().any(|k| keyboard.is_just_pressed(*k));
+        let menu_key = [KeyCode::Tab, KeyCode::I].iter().any(|k| keyboard.is_just_pressed(*k));
+        let back = menu_key || keyboard.is_just_pressed(KeyCode::Escape);
         self.input = input;
 
         let dt = engine.delta_time();
@@ -523,10 +876,20 @@ impl Game for RpgGame {
 
         if self.talk.is_some() {
             self.update_talk(dt, confirm, up, down);
+        } else if self.pause.is_some() {
+            self.update_pause(confirm, back, up, down);
+        } else if menu_key {
+            self.open_pause();
         } else if confirm {
             self.start_talk(window_width);
         }
-        self.prompt_npc = if self.talk.is_none() { self.npc_in_front() } else { None };
+        self.prompt_npc = if self.talk.is_none() && self.pause.is_none() { self.npc_in_front() } else { None };
+        if let Some(toast) = self.toast.as_mut() {
+            toast.1 -= dt;
+        }
+        if self.toast.as_ref().is_some_and(|t| t.1 <= 0.0) {
+            self.toast = None;
+        }
         self.animate(dt, alpha);
 
         let target = self.render_pos(alpha);
@@ -546,6 +909,9 @@ impl Game for RpgGame {
             renderer.set_clear_color(Color::new(0.08, 0.10, 0.08, 1.0));
             renderer.clear();
             self.area.map.render(renderer, camera);
+            for pickup in &self.area.pickups {
+                renderer.draw_sprite(camera, &pickup.sprite); // items lie on the ground, under everyone
+            }
 
             // Trees, people and the player share one list sorted by feet, so
             // lower things draw in front of higher ones.
@@ -566,12 +932,20 @@ impl Game for RpgGame {
             }
 
             renderer.draw_text(10, 10, &self.area.name, Color::WHITE, 2);
-            renderer.draw_text(10, 34, &format!("Tips: {}", self.tips), Color::new(1.0, 0.85, 0.3, 1.0), 1);
+            let hud = format!("Tips: {}   Bag: {}/{}", self.tips, self.inventory.len(), self.inventory.capacity());
+            renderer.draw_text(10, 34, &hud, Color::new(1.0, 0.85, 0.3, 1.0), 1);
             let y = renderer.height() as i32 - 18;
-            renderer.draw_text(10, y, "WASD: walk   E: talk   W/S: choose", Color::WHITE, 1);
+            renderer.draw_text(10, y, "WASD: walk   E: talk   Tab: menu", Color::WHITE, 1);
 
+            if let Some((message, _)) = &self.toast {
+                let half_width = measure_text(message, TEXT_SCALE).0 as i32 / 2;
+                renderer.draw_text(renderer.width() as i32 / 2 - half_width, 56, message, Color::WHITE, TEXT_SCALE);
+            }
             if let Some(talk) = &self.talk {
                 draw_dialogue(renderer, talk);
+            }
+            if let Some(pause) = &self.pause {
+                draw_pause(renderer, pause, &self.inventory, &self.assets.db);
             }
         }
     }
@@ -606,17 +980,42 @@ mod tests {
     }
 
     fn assets() -> Assets {
-        Assets { tree_texture: Arc::new(make_tree_texture()), npc_sheet: make_character_sheet(NPC_SHIRT) }
+        Assets::load()
+    }
+
+    fn load(name: &str, assets: &Assets) -> Result<Area, String> {
+        load_area(name, assets, &HashSet::new())
+    }
+
+    /// A fresh game that saves to its own temporary file.
+    fn game_with_save_file(tag: &str) -> RpgGame {
+        let mut game = RpgGame::new();
+        let dir = std::env::temp_dir().join(format!("fire_opal_rpg_{tag}_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        game.save_path = dir.join("save.txt");
+        game
+    }
+
+    fn cleanup(game: &RpgGame) {
+        let _ = std::fs::remove_dir_all(game.save_path.parent().unwrap());
+    }
+
+    /// Puts the player on top of the pickup called `name` in the current map.
+    fn stand_on(game: &mut RpgGame, name: &str) {
+        let key = format!("{}/{name}", game.area.name);
+        let pickup = game.area.pickups.iter().find(|p| p.key == key).expect("pickup exists");
+        game.pos = pickup.rect.center();
+        game.prev_pos = game.pos;
     }
 
     #[test]
     fn every_bundled_map_loads() {
         let assets = assets();
         for (name, _) in MAPS {
-            let area = load_area(name, &assets).unwrap_or_else(|e| panic!("{e}"));
+            let area = load(name, &assets).unwrap_or_else(|e| panic!("{e}"));
             assert_eq!(area.name, name);
         }
-        assert!(load_area("nowhere", &assets).is_err());
+        assert!(load("nowhere", &assets).is_err());
     }
 
     #[test]
@@ -770,7 +1169,7 @@ mod tests {
     fn every_npc_has_a_valid_script() {
         let assets = assets();
         for (name, _) in MAPS {
-            load_area(name, &assets).unwrap_or_else(|e| panic!("{e}"));
+            load(name, &assets).unwrap_or_else(|e| panic!("{e}"));
         }
         assert!(npc_script("X", &Properties::default()).is_err(), "needs text or script");
     }
@@ -792,6 +1191,215 @@ mod tests {
                 let mut animator = make_player_animator(&make_character_sheet(PLAYER_SHIRT));
                 assert!(animator.play(m.clip()), "missing clip {}", m.clip());
                 assert_eq!(animator.current_name(), Some(m.clip()));
+            }
+        }
+    }
+
+    #[test]
+    fn walking_onto_an_item_picks_it_up_once() {
+        let mut game = RpgGame::new();
+        assert_eq!(game.area.pickups.len(), 4);
+        stand_on(&mut game, "apple1");
+        game.step(1.0 / 60.0);
+        assert_eq!(game.inventory.count("apple"), 1);
+        assert_eq!(game.area.pickups.len(), 3);
+        assert!(game.picked.contains("village/apple1"));
+        assert_eq!(game.toast.as_ref().map(|t| t.0.as_str()), Some("Picked up Apple x1"));
+        game.step(1.0 / 60.0);
+        assert_eq!(game.inventory.count("apple"), 1, "not picked up twice");
+    }
+
+    #[test]
+    fn collected_items_stay_gone_after_leaving_and_returning() {
+        let mut game = RpgGame::new();
+        stand_on(&mut game, "apple3"); // two apples
+        game.step(1.0 / 60.0);
+        assert_eq!(game.inventory.count("apple"), 2);
+        game.enter("cabin", "door").unwrap();
+        game.enter("village", "start").unwrap();
+        assert_eq!(game.area.pickups.len(), 3);
+        assert!(game.area.pickups.iter().all(|p| p.key != "village/apple3"));
+    }
+
+    #[test]
+    fn a_full_bag_leaves_the_item_where_it_is() {
+        let mut game = RpgGame::new();
+        let db = items::item_db();
+        game.inventory.add(&db, "old_key", INVENTORY_SLOTS as u32).unwrap(); // one key per slot: no room anywhere
+        stand_on(&mut game, "apple1");
+        game.step(1.0 / 60.0);
+        assert_eq!(game.inventory.count("apple"), 0);
+        assert_eq!(game.area.pickups.len(), 4);
+        assert!(game.picked.is_empty());
+        assert_eq!(game.toast.as_ref().map(|t| t.0.as_str()), Some("Your bag is full"));
+    }
+
+    #[test]
+    fn a_nearly_full_bag_takes_what_fits() {
+        let mut game = RpgGame::new();
+        let db = items::item_db();
+        game.inventory.add(&db, "old_key", INVENTORY_SLOTS as u32 - 1).unwrap();
+        game.inventory.add(&db, "apple", 8).unwrap(); // the last slot holds 8 of 9
+        stand_on(&mut game, "apple3"); // 2 apples: one fits
+        game.step(1.0 / 60.0);
+        assert_eq!(game.inventory.count("apple"), 9);
+        let left = game.area.pickups.iter().find(|p| p.key == "village/apple3").expect("the rest stays");
+        assert_eq!(left.qty, 1);
+        assert!(!game.picked.contains("village/apple3"));
+    }
+
+    #[test]
+    fn the_pause_menu_opens_navigates_and_closes() {
+        let mut game = RpgGame::new();
+        game.open_pause();
+        assert_eq!(game.pause.as_ref().unwrap().screen, Screen::Main);
+        game.update_pause(false, false, false, true); // down to Save
+        game.update_pause(false, false, true, false); // and back up to Items
+        game.update_pause(true, false, false, false); // open Items
+        assert_eq!(game.pause.as_ref().unwrap().screen, Screen::Items);
+        game.update_pause(false, true, false, false); // back
+        assert_eq!(game.pause.as_ref().unwrap().screen, Screen::Main);
+        game.update_pause(false, true, false, false); // close
+        assert!(game.pause.is_none());
+    }
+
+    #[test]
+    fn the_close_entry_closes_the_menu() {
+        let mut game = RpgGame::new();
+        game.open_pause();
+        game.update_pause(false, false, true, false); // wrap up to "Close"
+        game.update_pause(true, false, false, false);
+        assert!(game.pause.is_none());
+    }
+
+    #[test]
+    fn the_player_stands_still_while_the_menu_is_open() {
+        let mut game = RpgGame::new();
+        game.open_pause();
+        let before = game.pos;
+        settle(&mut game, Vec2::new(1.0, 0.0), 30);
+        assert_eq!(game.pos, before);
+    }
+
+    #[test]
+    fn the_item_list_follows_the_bag() {
+        let mut game = RpgGame::new();
+        let db = items::item_db();
+        game.inventory.add(&db, "potion", 2).unwrap();
+        game.inventory.add(&db, "old_key", 1).unwrap();
+        game.open_pause();
+        game.update_pause(true, false, false, false); // Items
+        let pause = game.pause.as_ref().unwrap();
+        assert_eq!(pause.items.len(), 2);
+        assert_eq!(pause.items.selected(), Some(0));
+    }
+
+    #[test]
+    fn saving_and_loading_restores_everything() {
+        let mut game = game_with_save_file("roundtrip");
+        stand_on(&mut game, "apple3");
+        game.step(1.0 / 60.0); // 2 apples
+        game.inventory.add(&items::item_db(), "potion", 1).unwrap();
+        game.tips = 2;
+        game.enter("cabin", "door").unwrap();
+        game.mover.steer(Vec2::new(-1.0, 0.0)); // face left
+        let (map, pos) = (game.area.name.clone(), game.pos);
+
+        game.save_game(&game.save_path.clone()).unwrap();
+
+        let mut fresh = RpgGame::new();
+        fresh.load_game(&game.save_path).unwrap();
+        assert_eq!(fresh.area.name, map);
+        assert_eq!(fresh.pos, pos);
+        assert_eq!(fresh.mover.facing(), Direction::Left);
+        assert_eq!(fresh.tips, 2);
+        assert_eq!(fresh.inventory, game.inventory);
+        assert_eq!(fresh.picked, game.picked);
+        fresh.enter("village", "start").unwrap();
+        assert!(fresh.area.pickups.iter().all(|p| p.key != "village/apple3"), "collected pickups stay collected");
+        cleanup(&game);
+    }
+
+    #[test]
+    fn the_same_game_always_writes_the_same_file() {
+        let mut game = RpgGame::new();
+        for name in ["apple1", "apple2", "potion1"] {
+            stand_on(&mut game, name);
+            game.step(1.0 / 60.0);
+        }
+        assert_eq!(game.to_save().unwrap().to_text(), game.to_save().unwrap().to_text());
+    }
+
+    #[test]
+    fn menu_save_and_load_work_end_to_end() {
+        let mut game = game_with_save_file("menu");
+        stand_on(&mut game, "apple1");
+        game.step(1.0 / 60.0);
+        game.open_pause();
+        game.update_pause(false, false, false, true); // Save
+        game.update_pause(true, false, false, false);
+        assert_eq!(game.pause.as_ref().unwrap().notice, "Game saved.");
+        assert!(game.save_path.exists());
+
+        game.inventory.remove("apple", 1);
+        game.update_pause(false, false, false, true); // Load
+        game.update_pause(true, false, false, false);
+        assert!(game.pause.is_none(), "loading closes the menu");
+        assert_eq!(game.inventory.count("apple"), 1);
+        cleanup(&game);
+    }
+
+    #[test]
+    fn loading_with_no_save_file_says_so_and_changes_nothing() {
+        let mut game = game_with_save_file("nofile");
+        let before = (game.pos, game.tips);
+        game.open_pause();
+        game.update_pause(false, false, true, false); // wrap to Close...
+        game.update_pause(false, false, true, false); // ...then Load
+        game.update_pause(true, false, false, false);
+        assert!(game.pause.as_ref().unwrap().notice.contains("couldn't read"));
+        assert_eq!((game.pos, game.tips), before);
+        cleanup(&game);
+    }
+
+    #[test]
+    fn a_bad_save_is_refused_and_leaves_the_game_alone() {
+        let mut game = RpgGame::new();
+        let good = game.to_save().unwrap().to_text();
+        let before = game.to_save().unwrap();
+        let broken = |from: &str, to: &str| SaveData::from_text(&good.replace(from, to)).unwrap();
+
+        let cases = [
+            broken("map=village", "map=atlantis"),
+            broken("facing=down", "facing=sideways"),
+            broken("tips=0", "tips=many"),
+            broken("pos.x=", "pos.x=nan\nignored="),
+        ];
+        for data in cases {
+            assert!(game.apply_save(&data).is_err());
+            assert_eq!(game.to_save().unwrap(), before, "a refused save must change nothing");
+        }
+
+        let mut walled = SaveData::from_text(&good).unwrap();
+        walled.set("pos.x", 5.0f32).unwrap(); // inside the stone border
+        walled.set("pos.y", 5.0f32).unwrap();
+        assert!(game.apply_save(&walled).unwrap_err().0.contains("inside a wall"));
+
+        let mut bad_bag = SaveData::from_text(&good).unwrap();
+        bad_bag.set("inv.count", 1).unwrap();
+        bad_bag.set("inv.0", "sword:1").unwrap();
+        assert!(game.apply_save(&bad_bag).unwrap_err().0.contains("unknown item"));
+        assert_eq!(game.to_save().unwrap(), before);
+    }
+
+    #[test]
+    fn every_pickup_names_a_real_item() {
+        let assets = assets();
+        for (name, _) in MAPS {
+            let area = load(name, &assets).unwrap_or_else(|e| panic!("{e}"));
+            for pickup in &area.pickups {
+                assert!(assets.db.get(&pickup.item).is_some());
+                assert!(pickup.qty >= 1);
             }
         }
     }

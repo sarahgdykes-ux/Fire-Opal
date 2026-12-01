@@ -10,7 +10,7 @@
  "tilewidth": 16,
  "tileheight": 16,
  "nextlayerid": 3,
- "nextobjectid": 200,
+ "nextobjectid": 300,
  "tilesets": [
   {
    "firstgid": 1,
@@ -284,6 +284,106 @@
        "name": "text",
        "type": "string",
        "value": "Welcome to Fire Opal village, traveller.\n\nThe cabin up north belongs to an old hermit. He gives odd advice, but it is free.\n\nWalk into his door to go inside."
+      }
+     ]
+    },
+    {
+     "id": 201,
+     "name": "apple1",
+     "type": "pickup",
+     "class": "pickup",
+     "x": 296,
+     "y": 216,
+     "width": 0,
+     "height": 0,
+     "point": true,
+     "rotation": 0,
+     "visible": true,
+     "properties": [
+      {
+       "name": "item",
+       "type": "string",
+       "value": "apple"
+      },
+      {
+       "name": "qty",
+       "type": "int",
+       "value": 1
+      }
+     ]
+    },
+    {
+     "id": 202,
+     "name": "apple2",
+     "type": "pickup",
+     "class": "pickup",
+     "x": 392,
+     "y": 280,
+     "width": 0,
+     "height": 0,
+     "point": true,
+     "rotation": 0,
+     "visible": true,
+     "properties": [
+      {
+       "name": "item",
+       "type": "string",
+       "value": "apple"
+      },
+      {
+       "name": "qty",
+       "type": "int",
+       "value": 1
+      }
+     ]
+    },
+    {
+     "id": 203,
+     "name": "apple3",
+     "type": "pickup",
+     "class": "pickup",
+     "x": 216,
+     "y": 248,
+     "width": 0,
+     "height": 0,
+     "point": true,
+     "rotation": 0,
+     "visible": true,
+     "properties": [
+      {
+       "name": "item",
+       "type": "string",
+       "value": "apple"
+      },
+      {
+       "name": "qty",
+       "type": "int",
+       "value": 2
+      }
+     ]
+    },
+    {
+     "id": 204,
+     "name": "potion1",
+     "type": "pickup",
+     "class": "pickup",
+     "x": 344,
+     "y": 328,
+     "width": 0,
+     "height": 0,
+     "point": true,
+     "rotation": 0,
+     "visible": true,
+     "properties": [
+      {
+       "name": "item",
+       "type": "string",
+       "value": "potion"
+      },
+      {
+       "name": "qty",
+       "type": "int",
+       "value": 1
       }
      ]
     }

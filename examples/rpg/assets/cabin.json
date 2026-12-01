@@ -10,7 +10,7 @@
  "tilewidth": 16,
  "tileheight": 16,
  "nextlayerid": 3,
- "nextobjectid": 200,
+ "nextobjectid": 300,
  "tilesets": [
   {
    "firstgid": 1,
@@ -134,6 +134,31 @@
        "name": "script",
        "type": "string",
        "value": "hermit"
+      }
+     ]
+    },
+    {
+     "id": 201,
+     "name": "key1",
+     "type": "pickup",
+     "class": "pickup",
+     "x": 152,
+     "y": 40,
+     "width": 0,
+     "height": 0,
+     "point": true,
+     "rotation": 0,
+     "visible": true,
+     "properties": [
+      {
+       "name": "item",
+       "type": "string",
+       "value": "old_key"
+      },
+      {
+       "name": "qty",
+       "type": "int",
+       "value": 1
       }
      ]
     }

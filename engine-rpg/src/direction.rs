@@ -47,6 +47,11 @@ impl Direction {
         }
     }
 
+    /// The direction called `name` (as returned by [`name`](Self::name)).
+    pub fn from_name(name: &str) -> Option<Direction> {
+        Direction::ALL.into_iter().find(|d| d.name() == name)
+    }
+
     /// Lower-case name, handy for building animation clip names.
     pub fn name(self) -> &'static str {
         match self {
@@ -69,6 +74,15 @@ mod tests {
             assert_eq!(d.opposite().opposite(), d);
             assert_eq!(d.opposite().to_vector(), -d.to_vector());
         }
+    }
+
+    #[test]
+    fn names_round_trip() {
+        for d in Direction::ALL {
+            assert_eq!(Direction::from_name(d.name()), Some(d));
+        }
+        assert_eq!(Direction::from_name("Up"), None);
+        assert_eq!(Direction::from_name(""), None);
     }
 
     #[test]
