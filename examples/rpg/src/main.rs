@@ -3,7 +3,9 @@
 //! Tiled JSON files (`assets/*.json`) with spawn points, warps between maps
 //! and trees and NPCs placed as map objects, plus a typewriter dialogue box
 //! with branching choices, items, menus and save files, and turn-based
-//! battles against enemies placed in the maps. Edit the maps in the Tiled editor.
+//! battles against enemies placed in the maps, and a farm: a day/night clock
+//! and calendar, crops that grow while you sleep, and a bed. Edit the maps in
+//! the Tiled editor.
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -17,17 +19,19 @@ use engine_core::{Color, Rect, Vec2};
 use engine_graphics::{font::measure_text, Renderer};
 use engine_input::KeyCode;
 use engine_rpg::{
-    find_interaction, wrap_text, y_sort, Conversation, Direction, Hero, Inventory, ItemDb,
-    ListMenu, MapObjects, Node, Rng, SaveData, SaveError, Script, TopDownMover,
+    find_interaction, wrap_text, y_sort, Calendar, Conversation, CropDb, Direction, Farm, Hero,
+    Inventory, ItemDb, ListMenu, MapObjects, Node, Rng, SaveData, SaveError, Script, TopDownMover,
 };
 use engine_tiled::{Properties, TiledMap};
 
 mod battle;
 mod enemies;
+mod farming;
 mod items;
 
 use battle::{BattleScreen, Finish, Keys};
 use enemies::EnemyKind;
+use farming::Tool;
 
 /// World units per Tiled pixel: the 16px art is drawn at 2x.
 const SCALE: f32 = 2.0;
@@ -57,6 +61,8 @@ const START_MAP: &str = "village";
 const START_SPAWN: &str = "start";
 const HERO_NAME: &str = "Hero";
 const FOE_SIZE: Vec2 = Vec2 { x: 28.0, y: 20.0 }; // touching this starts a battle
+const INDOOR_MAPS: [&str; 1] = ["cabin"]; // not tinted at night
+const DARKEST_NIGHT: f32 = 0.6; // how opaque the night tint gets
 const FLEE_COOLDOWN: f32 = 2.0; // seconds enemies leave you alone after you run or wake up
 
 fn noise(x: u32, y: u32, seed: u32) -> u32 {
@@ -274,6 +280,8 @@ struct Area {
     npcs: Vec<Npc>,
     pickups: Vec<Pickup>,
     foes: Vec<Foe>,
+    fields: Vec<Rect>, // where the soil can be tilled
+    beds: Vec<Rect>,   // solid; stand in front and press E to sleep
 }
 
 /// The conversation for an NPC: a code-defined branching script if its `script`
@@ -419,7 +427,21 @@ fn load_area(
                 .with_position(prop.pos),
         });
     }
-    Ok(Area { name: name.to_string(), map, objects, trees, trunks, npcs, pickups, foes })
+    let mut fields = Vec::new();
+    for prop in objects.props_of("field") {
+        if prop.rect.size().x <= 0.0 || prop.rect.size().y <= 0.0 {
+            return Err(format!("{name}: field '{}' needs a box, not a point", prop.name));
+        }
+        fields.push(prop.rect);
+    }
+    let mut beds = Vec::new();
+    for prop in objects.props_of("bed") {
+        if prop.rect.size().x <= 0.0 || prop.rect.size().y <= 0.0 {
+            return Err(format!("{name}: bed '{}' needs a box, not a point", prop.name));
+        }
+        beds.push(prop.rect);
+    }
+    Ok(Area { name: name.to_string(), map, objects, trees, trunks, npcs, pickups, foes, fields, beds })
 }
 
 /// The dialogue's wrapping for a window `window_width` pixels wide.
@@ -499,7 +521,14 @@ enum PauseAction {
     Use(usize),
 }
 
-fn draw_pause(renderer: &mut Renderer, pause: &Pause, inventory: &Inventory, db: &ItemDb, hero: &Hero) {
+fn draw_pause(
+    renderer: &mut Renderer,
+    pause: &Pause,
+    inventory: &Inventory,
+    db: &ItemDb,
+    hero: &Hero,
+    calendar: &Calendar,
+) {
     let (w, h) = (renderer.width() as f32, renderer.height() as f32);
     let (pw, ph) = (440.0_f32.min(w - 20.0), 320.0_f32.min(h - 20.0));
     let rect = Rect::from_min_size(Vec2::new((w - pw) / 2.0, (h - ph) / 2.0), Vec2::new(pw, ph));
@@ -529,6 +558,8 @@ fn draw_pause(renderer: &mut Renderer, pause: &Pause, inventory: &Inventory, db:
                 hero.xp_to_next()
             );
             renderer.draw_text(x, y + 12, &status, Color::new(0.8, 0.9, 1.0, 1.0), 1);
+            let when = format!("{}  {}", calendar.date_text(), calendar.clock_text());
+            renderer.draw_text(x, y + 28, &when, Color::new(0.8, 0.9, 1.0, 1.0), 1);
         }
         Screen::Items => {
             let title = format!("Items {}/{}   HP {}/{}", inventory.len(), inventory.capacity(), hero.hp(), hero.max_hp());
@@ -597,6 +628,12 @@ struct RpgGame {
     battle_foe: Option<String>, // key of the enemy being fought
     flee_cooldown: f32,         // seconds before enemies can start another battle
     rng: Rng,
+    calendar: Calendar,
+    farm: Farm,
+    crops: CropDb,
+    tool: Tool,
+    seed_choice: usize, // which crop's seeds the Seeds tool plants
+    prompt_bed: bool,
 }
 
 impl RpgGame {
@@ -636,6 +673,12 @@ impl RpgGame {
             battle_foe: None,
             flee_cooldown: 0.0,
             rng: Rng::from_time(),
+            calendar: Calendar::new(),
+            farm: Farm::new(),
+            crops: farming::crop_db(),
+            tool: Tool::Hoe,
+            seed_choice: 0,
+            prompt_bed: false,
         }
     }
 
@@ -649,7 +692,9 @@ impl RpgGame {
     }
 
     fn area_blocks(area: &Area, rect: Rect) -> bool {
-        area.trunks.iter().any(|t| t.intersects(rect)) || area.npcs.iter().any(|n| n.rect.intersects(rect))
+        area.trunks.iter().any(|t| t.intersects(rect))
+            || area.npcs.iter().any(|n| n.rect.intersects(rect))
+            || area.beds.iter().any(|b| b.intersects(rect))
     }
 
     /// Switches to map `map` and puts the player at its spawn `spawn`. If the
@@ -665,6 +710,7 @@ impl RpgGame {
         self.area = area;
         self.camera_ready = false; // snap the camera to the new place
         self.prompt_npc = None;
+        self.prompt_bed = false;
         Ok(())
     }
 
@@ -672,6 +718,11 @@ impl RpgGame {
     fn npc_in_front(&self) -> Option<usize> {
         let rects: Vec<Rect> = self.area.npcs.iter().map(|n| n.rect).collect();
         find_interaction(Self::player_rect_at(self.pos), self.mover.facing(), TALK_REACH, &rects)
+    }
+
+    /// The bed the player is facing and close enough to use.
+    fn bed_in_front(&self) -> Option<usize> {
+        find_interaction(Self::player_rect_at(self.pos), self.mover.facing(), TALK_REACH, &self.area.beds)
     }
 
     /// Starts talking to the NPC in front of the player. Returns whether anyone was there.
@@ -750,6 +801,142 @@ impl RpgGame {
                 }
             }
         }
+    }
+
+    // ---- time and farming ----
+
+    /// Whether the game clock is running (it stops for conversations, menus and battles).
+    fn time_flows(&self) -> bool {
+        self.talk.is_none() && self.pause.is_none() && self.battle.is_none()
+    }
+
+    /// Lets `dt` seconds of real time pass. Reaching bedtime makes the hero pass out.
+    fn tick_time(&mut self, dt: f32) {
+        if self.time_flows() && self.calendar.tick(dt) {
+            self.pass_out();
+        }
+    }
+
+    /// Starts the next day: crops grow overnight. Returns a line about it.
+    fn begin_day(&mut self) -> String {
+        self.calendar.sleep();
+        let season = self.calendar.season();
+        let report = self.farm.new_day(&self.crops, season);
+        let mut line = self.calendar.date_text();
+        if self.calendar.day_of_season() == 1 {
+            line = format!("A new season begins: {season}! {line}");
+        }
+        if report.withered > 0 {
+            line.push_str(&format!("  {} crop(s) withered.", report.withered));
+        } else if report.ripe > 0 {
+            line.push_str(&format!("  {} crop(s) are ripe!", report.ripe));
+        }
+        line
+    }
+
+    /// Sleeps in the bed: full health and a new day.
+    fn sleep_in_bed(&mut self) {
+        self.hero.restore_full();
+        let line = self.begin_day();
+        self.show_toast(format!("Good morning! {line}"));
+    }
+
+    /// The hero collapses at bedtime: half health at least, and wakes up in the cabin.
+    fn pass_out(&mut self) {
+        let half = self.hero.max_hp() / 2;
+        if self.hero.hp() < half {
+            self.hero.set_hp(half);
+        }
+        if let Err(message) = self.enter("cabin", "door") {
+            eprintln!("could not wake up in the cabin: {message}");
+        }
+        let line = self.begin_day();
+        self.show_toast(format!("You passed out. {line}"));
+    }
+
+    /// Wants to sleep? Only when facing the bed.
+    fn try_sleep(&mut self) -> bool {
+        if self.bed_in_front().is_none() {
+            return false;
+        }
+        self.sleep_in_bed();
+        true
+    }
+
+    /// The tile just in front of the player.
+    fn target_tile(&self) -> (i32, i32) {
+        let ahead = self.pos + self.mover.facing().to_vector() * (PLAYER_BOX / 2.0 + 12.0);
+        self.area.map.world_to_tile(ahead)
+    }
+
+    /// Whether `tile` is inside one of the map's fields.
+    fn in_field(&self, tile: (i32, i32)) -> bool {
+        let middle = self.area.map.tile_rect(tile.0, tile.1).center();
+        self.area.fields.iter().any(|f| f.contains(middle))
+    }
+
+    /// Picks a tool; picking Seeds again switches to the next kind of seed.
+    fn select_tool(&mut self, tool: Tool) {
+        if tool == Tool::Seeds && self.tool == Tool::Seeds && !self.crops.is_empty() {
+            self.seed_choice = (self.seed_choice + 1) % self.crops.len();
+        }
+        self.tool = tool;
+    }
+
+    /// The seeds the Seeds tool would plant: (crop name, seed item, how many are in the bag).
+    fn seed_in_hand(&self) -> Option<(String, String, u32)> {
+        let def = self.crops.iter().nth(self.seed_choice)?;
+        Some((def.name.clone(), def.seed_item.clone(), self.inventory.count(&def.seed_item)))
+    }
+
+    /// Uses the held tool on the tile in front. Returns what happened, or why not.
+    fn use_tool(&mut self) -> Result<String, String> {
+        let tile = self.target_tile();
+        if !self.in_field(tile) {
+            return Err("You can't farm here.".to_string());
+        }
+        let map = self.area.name.clone();
+        match self.tool {
+            Tool::Hoe => {
+                self.farm.till(&map, tile).map_err(|e| e.0)?;
+                Ok("Tilled the soil.".to_string())
+            }
+            Tool::WateringCan => {
+                self.farm.water(&map, tile).map_err(|e| e.0)?;
+                Ok("Watered.".to_string())
+            }
+            Tool::Seeds => {
+                let def = self.crops.iter().nth(self.seed_choice).ok_or("There are no seeds.")?.clone();
+                if !self.inventory.has(&def.seed_item, 1) {
+                    return Err(format!("You have no {} seeds.", def.name));
+                }
+                self.farm.plant(&self.crops, &map, tile, &def.id, self.calendar.season()).map_err(|e| e.0)?;
+                self.inventory.remove(&def.seed_item, 1);
+                Ok(format!("Planted {}.", def.name))
+            }
+            Tool::Hand => {
+                let Some((item, qty)) = self.farm.ripe_yield(&self.crops, &map, tile) else {
+                    // Not ripe or nothing there: harvesting says which.
+                    return Err(self.farm.harvest(&self.crops, &map, tile).err().map_or_else(|| "Nothing happened.".to_string(), |e| e.0));
+                };
+                let room = self.inventory.room_for(&self.assets.db, &item).map_err(|e| e.to_string())?;
+                if room < qty {
+                    return Err("Your bag is full.".to_string());
+                }
+                self.farm.harvest(&self.crops, &map, tile).map_err(|e| e.0)?;
+                self.inventory.add(&self.assets.db, &item, qty).map_err(|e| e.to_string())?;
+                let name = self.assets.db.get(&item).map_or(item.clone(), |d| d.name.clone());
+                Ok(format!("Harvested {name} x{qty}."))
+            }
+        }
+    }
+
+    /// How dark the night tint is right now, from 0 (none) to `DARKEST_NIGHT`.
+    fn night_tint(&self) -> f32 {
+        if INDOOR_MAPS.contains(&self.area.name.as_str()) {
+            return 0.0;
+        }
+        (1.0 - self.calendar.daylight()) / 0.7 * DARKEST_NIGHT
     }
 
     fn open_pause(&mut self) {
@@ -867,6 +1054,8 @@ impl RpgGame {
         data.set("tips", self.tips)?;
         self.inventory.save_into(&mut data)?;
         self.hero.save_into(&mut data)?;
+        self.calendar.save_into(&mut data)?;
+        self.farm.save_into(&mut data)?;
         let mut defeated: Vec<&String> = self.defeated.iter().collect();
         defeated.sort();
         for key in defeated {
@@ -903,6 +1092,9 @@ impl RpgGame {
         }
         let defeated: HashSet<String> =
             data.keys_with_prefix("defeated.").map(|k| k["defeated.".len()..].to_string()).collect();
+        // Older saves have no calendar or farm: start the clock fresh and the fields empty.
+        let calendar = if data.get("calendar.day").is_some() { Calendar::load_from(data)? } else { Calendar::new() };
+        let farm = Farm::load_from(data, &self.crops)?;
 
         let area = load_area(&map, &self.assets, &picked, &defeated).map_err(SaveError)?;
         let body = Self::player_rect_at(pos);
@@ -918,6 +1110,9 @@ impl RpgGame {
         self.inventory = inventory;
         self.picked = picked;
         self.hero = hero;
+        self.calendar = calendar;
+        self.farm = farm;
+        self.prompt_bed = false;
         self.defeated = defeated;
         self.battle = None;
         self.battle_foe = None;
@@ -1068,6 +1263,16 @@ impl Game for RpgGame {
         let up = [KeyCode::W, KeyCode::Up].iter().any(|k| keyboard.is_just_pressed(*k));
         let down = [KeyCode::S, KeyCode::Down].iter().any(|k| keyboard.is_just_pressed(*k));
         let menu_key = [KeyCode::Tab, KeyCode::I].iter().any(|k| keyboard.is_just_pressed(*k));
+        let use_key = keyboard.is_just_pressed(KeyCode::F);
+        let picked_tool = [
+            (KeyCode::Key1, Tool::Hoe),
+            (KeyCode::Key2, Tool::WateringCan),
+            (KeyCode::Key3, Tool::Seeds),
+            (KeyCode::Key4, Tool::Hand),
+        ]
+        .iter()
+        .find(|(k, _)| keyboard.is_just_pressed(*k))
+        .map(|(_, t)| *t);
         let back = menu_key || keyboard.is_just_pressed(KeyCode::Escape);
         self.input = input;
 
@@ -1083,11 +1288,23 @@ impl Game for RpgGame {
             self.update_pause(confirm, back, up, down);
         } else if menu_key {
             self.open_pause();
-        } else if confirm {
-            self.start_talk(window_width);
+        } else {
+            if confirm && !self.start_talk(window_width) {
+                self.try_sleep();
+            }
+            if let Some(tool) = picked_tool {
+                self.select_tool(tool);
+            }
+            if use_key && self.talk.is_none() {
+                match self.use_tool() {
+                    Ok(message) | Err(message) => self.show_toast(message),
+                }
+            }
         }
-        let free = self.talk.is_none() && self.pause.is_none() && self.battle.is_none();
+        self.tick_time(dt);
+        let free = self.time_flows();
         self.prompt_npc = if free { self.npc_in_front() } else { None };
+        self.prompt_bed = free && self.bed_in_front().is_some();
         if let Some(toast) = self.toast.as_mut() {
             toast.1 -= dt;
         }
@@ -1113,6 +1330,21 @@ impl Game for RpgGame {
             renderer.set_clear_color(Color::new(0.08, 0.10, 0.08, 1.0));
             renderer.clear();
             self.area.map.render(renderer, camera);
+            for field in &self.area.fields {
+                renderer.draw_rect_world(camera, *field, Color::new(1.0, 1.0, 1.0, 0.25));
+            }
+            for (tile, plot) in self.farm.plots_in(&self.area.name) {
+                farming::draw_plot(renderer, camera, self.area.map.tile_rect(tile.0, tile.1), plot, &self.crops);
+            }
+            if self.time_flows() {
+                let tile = self.target_tile();
+                if self.in_field(tile) {
+                    renderer.draw_rect_world(camera, self.area.map.tile_rect(tile.0, tile.1), Color::WHITE);
+                }
+            }
+            for bed in &self.area.beds {
+                farming::draw_bed(renderer, camera, *bed);
+            }
             for pickup in &self.area.pickups {
                 renderer.draw_sprite(camera, &pickup.sprite); // items lie on the ground, under everyone
             }
@@ -1126,6 +1358,20 @@ impl Game for RpgGame {
             y_sort(&mut drawables, |s| s.position.y);
             for sprite in drawables {
                 renderer.draw_sprite(camera, sprite);
+            }
+
+            let tint = self.night_tint();
+            if tint > 0.0 {
+                let (w, h) = (renderer.width() as f32, renderer.height() as f32);
+                renderer.fill_rect(Rect::from_min_size(Vec2::ZERO, Vec2::new(w, h)), Color::new(0.02, 0.03, 0.2, tint));
+            }
+            if self.prompt_bed {
+                if let Some(bed) = self.area.beds.first() {
+                    let screen = camera.world_to_screen(Vec2::new(bed.center().x, bed.min.y - 8.0));
+                    let label = "[E] sleep";
+                    let half_width = measure_text(label, 1).0 as i32 / 2;
+                    renderer.draw_text(screen.x as i32 - half_width, screen.y as i32, label, Color::WHITE, 1);
+                }
             }
 
             // Name tags (and a talk prompt) above NPCs: world position to screen.
@@ -1147,18 +1393,25 @@ impl Game for RpgGame {
                 self.inventory.capacity()
             );
             renderer.draw_text(10, 34, &hud, Color::new(1.0, 0.85, 0.3, 1.0), 1);
+            let when = format!("{}  {}", self.calendar.date_text(), self.calendar.clock_text());
+            renderer.draw_text(10, 48, &when, Color::new(0.8, 0.9, 1.0, 1.0), 1);
+            let held = match (self.tool, self.seed_in_hand()) {
+                (Tool::Seeds, Some((name, _, count))) => format!("Tool: Seeds - {name} x{count}"),
+                (tool, _) => format!("Tool: {}", tool.name()),
+            };
+            renderer.draw_text(10, 62, &held, Color::new(1.0, 0.85, 0.3, 1.0), 1);
             let y = renderer.height() as i32 - 18;
-            renderer.draw_text(10, y, "WASD: walk   E: talk   Tab: menu", Color::WHITE, 1);
+            renderer.draw_text(10, y, "WASD: walk   E: talk/sleep   1-4: tool   F: use   Tab: menu", Color::WHITE, 1);
 
             if let Some((message, _)) = &self.toast {
                 let half_width = measure_text(message, TEXT_SCALE).0 as i32 / 2;
-                renderer.draw_text(renderer.width() as i32 / 2 - half_width, 56, message, Color::WHITE, TEXT_SCALE);
+                renderer.draw_text(renderer.width() as i32 / 2 - half_width, 84, message, Color::WHITE, TEXT_SCALE);
             }
             if let Some(talk) = &self.talk {
                 draw_dialogue(renderer, talk);
             }
             if let Some(pause) = &self.pause {
-                draw_pause(renderer, pause, &self.inventory, &self.assets.db, &self.hero);
+                draw_pause(renderer, pause, &self.inventory, &self.assets.db, &self.hero, &self.calendar);
             }
             if let Some(battle) = &self.battle {
                 battle.draw(renderer); // covers the whole screen
@@ -1414,11 +1667,11 @@ mod tests {
     #[test]
     fn walking_onto_an_item_picks_it_up_once() {
         let mut game = RpgGame::new();
-        assert_eq!(game.area.pickups.len(), 4);
+        assert_eq!(game.area.pickups.len(), 7);
         stand_on(&mut game, "apple1");
         game.step(1.0 / 60.0);
         assert_eq!(game.inventory.count("apple"), 1);
-        assert_eq!(game.area.pickups.len(), 3);
+        assert_eq!(game.area.pickups.len(), 6);
         assert!(game.picked.contains("village/apple1"));
         assert_eq!(game.toast.as_ref().map(|t| t.0.as_str()), Some("Picked up Apple x1"));
         game.step(1.0 / 60.0);
@@ -1433,7 +1686,7 @@ mod tests {
         assert_eq!(game.inventory.count("apple"), 2);
         game.enter("cabin", "door").unwrap();
         game.enter("village", "start").unwrap();
-        assert_eq!(game.area.pickups.len(), 3);
+        assert_eq!(game.area.pickups.len(), 6);
         assert!(game.area.pickups.iter().all(|p| p.key != "village/apple3"));
     }
 
@@ -1445,7 +1698,7 @@ mod tests {
         stand_on(&mut game, "apple1");
         game.step(1.0 / 60.0);
         assert_eq!(game.inventory.count("apple"), 0);
-        assert_eq!(game.area.pickups.len(), 4);
+        assert_eq!(game.area.pickups.len(), 7);
         assert!(game.picked.is_empty());
         assert_eq!(game.toast.as_ref().map(|t| t.0.as_str()), Some("Your bag is full"));
     }
@@ -1876,5 +2129,330 @@ mod tests {
             assert!(game.apply_save(&data).is_err(), "{key}={value}");
             assert_eq!(game.to_save().unwrap(), before);
         }
+    }
+
+    // ---- time and farming ----
+
+    use engine_rpg::{calendar::DAY_MINUTES, Season};
+
+    /// Stands just below `tile`, facing up at it.
+    fn aim_at(game: &mut RpgGame, tile: (i32, i32)) {
+        let middle = game.area.map.tile_rect(tile.0, tile.1).center();
+        game.pos = Vec2::new(middle.x, middle.y + 22.0);
+        game.prev_pos = game.pos;
+        game.mover.steer(Vec2::new(0.0, -1.0));
+        assert_eq!(game.target_tile(), tile, "the player should be aiming at the tile");
+    }
+
+    const PLOT: (i32, i32) = (27, 19); // inside the village field
+
+    fn give(game: &mut RpgGame, item: &str, qty: u32) {
+        game.inventory.add(&items::item_db(), item, qty).unwrap();
+    }
+
+    /// Waters the plot and lets a night pass, `days` times.
+    fn grow(game: &mut RpgGame, days: u32) {
+        for _ in 0..days {
+            game.farm.water("village", PLOT).unwrap();
+            game.begin_day();
+        }
+    }
+
+    #[test]
+    fn fields_and_beds_come_from_the_maps() {
+        let game = RpgGame::new();
+        assert_eq!(game.area.fields.len(), 1);
+        assert!(game.area.beds.is_empty());
+        let cabin = load("cabin", &game.assets).unwrap();
+        assert_eq!(cabin.beds.len(), 1);
+        assert!(cabin.fields.is_empty());
+    }
+
+    #[test]
+    fn the_game_starts_on_the_first_spring_morning() {
+        let game = RpgGame::new();
+        assert_eq!(game.calendar.date_text(), "Spring 1, Year 1");
+        assert_eq!(game.calendar.clock_text(), "6:00 AM");
+        assert!(game.farm.is_empty());
+    }
+
+    #[test]
+    fn tools_work_on_the_tile_in_front_and_only_inside_a_field() {
+        let mut game = RpgGame::new();
+        aim_at(&mut game, (24, 19)); // just left of the field
+        assert_eq!(game.use_tool().unwrap_err(), "You can't farm here.");
+        aim_at(&mut game, PLOT);
+        assert_eq!(game.use_tool().unwrap(), "Tilled the soil.");
+        assert!(game.farm.plot("village", PLOT).is_some());
+        assert!(game.farm.plot("village", (24, 19)).is_none());
+        assert_eq!(game.use_tool().unwrap_err(), "The soil is already tilled.");
+    }
+
+    #[test]
+    fn the_target_tile_follows_where_the_player_faces() {
+        let mut game = RpgGame::new();
+        let middle = game.area.map.tile_rect(27, 19).center();
+        game.pos = middle;
+        for (dir, expected) in [
+            (Vec2::new(1.0, 0.0), (28, 19)),
+            (Vec2::new(-1.0, 0.0), (26, 19)),
+            (Vec2::new(0.0, -1.0), (27, 18)),
+            (Vec2::new(0.0, 1.0), (27, 20)),
+        ] {
+            game.mover.steer(dir);
+            assert_eq!(game.target_tile(), expected);
+        }
+    }
+
+    #[test]
+    fn a_crop_goes_from_seed_to_harvest() {
+        let mut game = RpgGame::new();
+        give(&mut game, "turnip_seed", 3);
+        aim_at(&mut game, PLOT);
+        game.select_tool(Tool::Hoe);
+        game.use_tool().unwrap();
+        game.select_tool(Tool::WateringCan);
+        assert_eq!(game.use_tool().unwrap(), "Watered.");
+        assert!(game.use_tool().unwrap_err().contains("already watered"));
+        game.select_tool(Tool::Seeds);
+        assert_eq!(game.use_tool().unwrap(), "Planted Turnip.");
+        assert_eq!(game.inventory.count("turnip_seed"), 2);
+        game.select_tool(Tool::Hand);
+        assert!(game.use_tool().unwrap_err().contains("isn't ripe"));
+
+        game.begin_day(); // watered earlier today
+        grow(&mut game, 3);
+        assert_eq!(game.use_tool().unwrap(), "Harvested Turnip x1.");
+        assert_eq!(game.inventory.count("turnip"), 1);
+        assert!(game.farm.plot("village", PLOT).unwrap().crop.is_none());
+        assert!(game.use_tool().unwrap_err().contains("nothing to pick"));
+    }
+
+    #[test]
+    fn planting_needs_seeds_and_the_right_season_and_wastes_nothing() {
+        let mut game = RpgGame::new();
+        aim_at(&mut game, PLOT);
+        game.use_tool().unwrap(); // hoe
+        game.select_tool(Tool::Seeds);
+        assert_eq!(game.use_tool().unwrap_err(), "You have no Turnip seeds.");
+
+        give(&mut game, "turnip_seed", 1);
+        game.calendar = Calendar::at(28, 0); // Summer 1
+        assert_eq!(game.use_tool().unwrap_err(), "Turnip won't grow in Summer.");
+        assert_eq!(game.inventory.count("turnip_seed"), 1, "the seed is not used up");
+        assert!(game.farm.plot("village", PLOT).unwrap().crop.is_none());
+    }
+
+    #[test]
+    fn choosing_seeds_again_cycles_through_the_crops() {
+        let mut game = RpgGame::new();
+        let name = |g: &RpgGame| g.seed_in_hand().unwrap().0;
+        game.select_tool(Tool::Seeds);
+        assert_eq!(name(&game), "Turnip");
+        game.select_tool(Tool::Seeds);
+        assert_eq!(name(&game), "Tomato");
+        game.select_tool(Tool::Seeds);
+        game.select_tool(Tool::Seeds);
+        assert_eq!(name(&game), "Turnip", "wraps round");
+        game.select_tool(Tool::Hoe);
+        game.select_tool(Tool::Seeds);
+        assert_eq!(name(&game), "Turnip", "coming back from another tool keeps the choice");
+    }
+
+    #[test]
+    fn a_full_bag_cannot_take_the_harvest_and_the_crop_stays() {
+        let mut game = RpgGame::new();
+        game.farm.till("village", PLOT).unwrap();
+        game.farm.plant(&game.crops, "village", PLOT, "turnip", Season::Spring).unwrap();
+        grow(&mut game, 4);
+        for item in ["apple", "potion", "old_key", "turnip_seed", "tomato_seed", "pumpkin_seed", "tomato", "pumpkin"] {
+            give(&mut game, item, 1);
+        }
+        assert_eq!(game.inventory.len(), 8);
+        aim_at(&mut game, PLOT);
+        game.select_tool(Tool::Hand);
+        assert_eq!(game.use_tool().unwrap_err(), "Your bag is full.");
+        assert!(game.farm.plot("village", PLOT).unwrap().is_ripe(&game.crops), "still there to pick later");
+    }
+
+    #[test]
+    fn sleeping_in_the_bed_heals_and_starts_the_next_day() {
+        let mut game = RpgGame::new();
+        game.enter("cabin", "door").unwrap();
+        let bed = game.area.beds[0];
+        game.hero.set_hp(2);
+        game.pos = Vec2::new(bed.center().x, bed.max.y + PLAYER_BOX / 2.0 + 1.0);
+        game.prev_pos = game.pos;
+        game.mover.steer(Vec2::new(0.0, -1.0));
+        assert!(game.bed_in_front().is_some());
+        assert!(game.try_sleep());
+        assert_eq!(game.calendar.date_text(), "Spring 2, Year 1");
+        assert_eq!(game.calendar.clock_text(), "6:00 AM");
+        assert_eq!(game.hero.hp(), game.hero.max_hp());
+        assert!(game.toast.as_ref().unwrap().0.starts_with("Good morning!"));
+    }
+
+    #[test]
+    fn you_cannot_sleep_away_from_the_bed_and_the_bed_is_solid() {
+        let mut game = RpgGame::new();
+        assert!(!game.try_sleep());
+        assert_eq!(game.calendar.day(), 0);
+        game.enter("cabin", "door").unwrap();
+        assert!(!game.try_sleep(), "standing at the door is not at the bed");
+        let bed = game.area.beds[0];
+        assert!(RpgGame::area_blocks(&game.area, Rect::from_center(bed.center(), Vec2::splat(10.0))));
+    }
+
+    #[test]
+    fn crops_grow_while_the_hero_sleeps() {
+        let mut game = RpgGame::new();
+        game.farm.till("village", PLOT).unwrap();
+        game.farm.plant(&game.crops, "village", PLOT, "turnip", Season::Spring).unwrap();
+        game.farm.water("village", PLOT).unwrap();
+        game.enter("cabin", "door").unwrap();
+        game.sleep_in_bed();
+        let age = game.farm.plot("village", PLOT).unwrap().crop.as_ref().unwrap().age;
+        assert_eq!(age, 1);
+        assert!(!game.farm.plot("village", PLOT).unwrap().watered, "the soil dried overnight");
+    }
+
+    #[test]
+    fn passing_out_at_bedtime_wakes_you_in_the_cabin() {
+        let mut game = RpgGame::new();
+        game.hero.set_hp(2);
+        game.calendar = Calendar::at(0, DAY_MINUTES - 1);
+        game.tick_time(10.0);
+        assert_eq!(game.area.name, "cabin");
+        assert_eq!(game.calendar.day(), 1);
+        assert_eq!(game.hero.hp(), game.hero.max_hp() / 2, "only half health after collapsing");
+        assert!(game.toast.as_ref().unwrap().0.starts_with("You passed out."));
+        game.hero.set_hp(game.hero.max_hp());
+        game.calendar = Calendar::at(1, DAY_MINUTES - 1);
+        game.tick_time(10.0);
+        assert_eq!(game.hero.hp(), game.hero.max_hp(), "never takes health away");
+    }
+
+    #[test]
+    fn the_clock_stops_during_conversations_menus_and_battles() {
+        let mut game = RpgGame::new();
+        game.tick_time(10.0);
+        let running = game.calendar.minutes_since_wake();
+        assert!(running > 0);
+        game.open_pause();
+        game.tick_time(100.0);
+        assert_eq!(game.calendar.minutes_since_wake(), running, "menu open");
+        game.pause = None;
+        stand_on_foe(&mut game, "slime1");
+        game.step(1.0 / 60.0);
+        assert!(game.battle.is_some());
+        game.tick_time(100.0);
+        assert_eq!(game.calendar.minutes_since_wake(), running, "mid-battle");
+        game.battle = None;
+        game.tick_time(10.0);
+        assert!(game.calendar.minutes_since_wake() > running);
+    }
+
+    #[test]
+    fn a_new_season_is_announced_and_withers_the_wrong_crops() {
+        let mut game = RpgGame::new();
+        game.farm.till("village", PLOT).unwrap();
+        game.farm.plant(&game.crops, "village", PLOT, "turnip", Season::Spring).unwrap();
+        game.calendar = Calendar::at(27, 0); // Spring 28
+        let line = game.begin_day();
+        assert!(line.starts_with("A new season begins: Summer!"), "{line}");
+        assert!(line.contains("withered"), "{line}");
+        assert!(game.farm.plot("village", PLOT).unwrap().crop.is_none());
+    }
+
+    #[test]
+    fn ripe_crops_are_mentioned_in_the_morning() {
+        let mut game = RpgGame::new();
+        game.farm.till("village", PLOT).unwrap();
+        game.farm.plant(&game.crops, "village", PLOT, "turnip", Season::Spring).unwrap();
+        grow(&mut game, 3);
+        game.farm.water("village", PLOT).unwrap();
+        let line = game.begin_day();
+        assert!(line.contains("1 crop(s) are ripe!"), "{line}");
+    }
+
+    #[test]
+    fn it_is_dark_outside_at_night_but_never_indoors() {
+        let mut game = RpgGame::new();
+        assert!(game.night_tint() > 0.0 && game.night_tint() < 0.3, "a slightly dim dawn");
+        game.calendar = Calendar::at(0, 60); // 7 AM
+        assert_eq!(game.night_tint(), 0.0, "bright morning");
+        game.calendar = Calendar::at(0, 6 * 60); // noon
+        assert_eq!(game.night_tint(), 0.0);
+        game.calendar = Calendar::at(0, 15 * 60); // 9 PM
+        assert!((game.night_tint() - DARKEST_NIGHT).abs() < 1e-5);
+        game.calendar = Calendar::at(0, 13 * 60 + 30); // 7:30 PM: dusk
+        assert!(game.night_tint() > 0.0 && game.night_tint() < DARKEST_NIGHT);
+        game.enter("cabin", "door").unwrap();
+        assert_eq!(game.night_tint(), 0.0);
+    }
+
+    #[test]
+    fn the_calendar_and_farm_survive_a_save() {
+        let mut game = game_with_save_file("farm");
+        game.calendar = Calendar::at(30, 400);
+        game.farm.till("village", PLOT).unwrap();
+        game.farm.till("village", (26, 19)).unwrap();
+        game.farm.water("village", (26, 19)).unwrap();
+        game.save_game(&game.save_path.clone()).unwrap();
+
+        let mut fresh = RpgGame::new();
+        fresh.load_game(&game.save_path).unwrap();
+        assert_eq!(fresh.calendar, game.calendar);
+        assert_eq!(fresh.farm, game.farm);
+        cleanup(&game);
+    }
+
+    #[test]
+    fn saves_from_before_farming_load_with_a_fresh_calendar_and_empty_fields() {
+        let mut game = RpgGame::new();
+        let old: String = game
+            .to_save()
+            .unwrap()
+            .to_text()
+            .lines()
+            .filter(|l| !l.starts_with("calendar.") && !l.starts_with("farm."))
+            .map(|l| format!("{l}\n"))
+            .collect();
+        game.calendar = Calendar::at(50, 100);
+        game.farm.till("village", PLOT).unwrap();
+        game.apply_save(&SaveData::from_text(&old).unwrap()).unwrap();
+        assert_eq!(game.calendar, Calendar::new());
+        assert!(game.farm.is_empty());
+    }
+
+    #[test]
+    fn bad_calendar_or_farm_data_is_refused_and_changes_nothing() {
+        let mut game = RpgGame::new();
+        game.farm.till("village", PLOT).unwrap();
+        let before = game.to_save().unwrap();
+        for (key, value) in [
+            ("calendar.minutes", "99999"),
+            ("calendar.day", "-3"),
+            ("farm.village.1.1", "soggy"),
+            ("farm.village.1.1", "dry corn 1"),
+            ("farm.village.x.1", "dry"),
+        ] {
+            let mut data = game.to_save().unwrap();
+            data.set(key, value).unwrap();
+            assert!(game.apply_save(&data).is_err(), "{key}={value}");
+            assert_eq!(game.to_save().unwrap(), before, "{key}={value} must change nothing");
+        }
+    }
+
+    #[test]
+    fn healing_works_on_harvested_crops() {
+        let mut game = RpgGame::new();
+        give(&mut game, "pumpkin", 1);
+        game.hero.set_hp(1);
+        game.open_pause();
+        game.update_pause(true, false, false, false); // Items
+        game.update_pause(true, false, false, false); // use
+        assert_eq!(game.hero.hp(), 15, "a pumpkin heals 14");
+        assert_eq!(game.inventory.count("pumpkin"), 0);
     }
 }

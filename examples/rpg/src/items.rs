@@ -9,6 +9,12 @@ pub fn item_db() -> ItemDb {
         ItemDef::new("apple", "Apple", "A crisp red apple.").with_max_stack(9).with_icon(0).with_heal(5),
         ItemDef::new("potion", "Potion", "Smells faintly of mint.").with_max_stack(5).with_icon(1).with_heal(20),
         ItemDef::new("old_key", "Old Key", "Opens something, somewhere.").with_max_stack(1).with_icon(2),
+        ItemDef::new("turnip_seed", "Turnip Seeds", "Plant in spring. Ripe in 4 days.").with_icon(3),
+        ItemDef::new("tomato_seed", "Tomato Seeds", "Plant in summer. Ripe in 6 days, then again every 3.").with_icon(4),
+        ItemDef::new("pumpkin_seed", "Pumpkin Seeds", "Plant in autumn. Ripe in 8 days.").with_icon(5),
+        ItemDef::new("turnip", "Turnip", "Crunchy and a little bitter.").with_icon(6).with_heal(6),
+        ItemDef::new("tomato", "Tomato", "Sun-warm and juicy.").with_icon(7).with_heal(8),
+        ItemDef::new("pumpkin", "Pumpkin", "Heavy, sweet and filling.").with_icon(8).with_heal(14),
     ])
     .expect("the item definitions are valid")
 }
@@ -27,7 +33,7 @@ fn put(tex: &mut Texture, icon: u32, x: i32, y: i32, w: i32, h: i32, color: Colo
 
 /// A sheet of 16x16 icons, in the order of the items' `icon` numbers.
 pub fn make_item_sheet() -> SpriteSheet {
-    let mut tex = Texture::new(ICON * 3, ICON);
+    let mut tex = Texture::new(ICON * 9, ICON);
 
     // 0: apple
     let red = Color::new(0.85, 0.15, 0.15, 1.0);
@@ -52,6 +58,37 @@ pub fn make_item_sheet() -> SpriteSheet {
     put(&mut tex, 2, 7, 6, 2, 8, gold); // shaft
     put(&mut tex, 2, 9, 10, 3, 1, gold); // teeth
     put(&mut tex, 2, 9, 12, 2, 1, gold);
+
+    // 3-5: seed packets (turnip, tomato, pumpkin), 6-8: the crops
+    let paper = Color::new(0.93, 0.88, 0.7, 1.0);
+    let colours = [
+        Color::new(0.7, 0.4, 0.8, 1.0),
+        Color::new(0.85, 0.2, 0.15, 1.0),
+        Color::new(0.95, 0.55, 0.1, 1.0),
+    ];
+    for (i, colour) in colours.iter().enumerate() {
+        let icon = 3 + i as u32;
+        put(&mut tex, icon, 3, 2, 10, 13, paper);
+        put(&mut tex, icon, 3, 2, 10, 2, *colour);
+        put(&mut tex, icon, 5, 7, 6, 5, *colour);
+        put(&mut tex, icon, 7, 8, 2, 3, paper);
+    }
+    let leaf = Color::new(0.2, 0.65, 0.2, 1.0);
+    // 6: turnip
+    put(&mut tex, 6, 4, 6, 8, 7, Color::new(0.92, 0.88, 0.95, 1.0));
+    put(&mut tex, 6, 5, 5, 6, 8, Color::new(0.92, 0.88, 0.95, 1.0));
+    put(&mut tex, 6, 4, 6, 8, 3, Color::new(0.7, 0.3, 0.6, 1.0));
+    put(&mut tex, 6, 7, 1, 2, 5, leaf);
+    // 7: tomato
+    put(&mut tex, 7, 3, 6, 10, 8, Color::new(0.88, 0.15, 0.1, 1.0));
+    put(&mut tex, 7, 4, 5, 8, 10, Color::new(0.88, 0.15, 0.1, 1.0));
+    put(&mut tex, 7, 5, 6, 2, 2, Color::new(1.0, 0.6, 0.55, 1.0));
+    put(&mut tex, 7, 5, 4, 6, 2, leaf);
+    // 8: pumpkin
+    put(&mut tex, 8, 2, 6, 12, 8, Color::new(0.95, 0.5, 0.1, 1.0));
+    put(&mut tex, 8, 3, 5, 10, 10, Color::new(0.95, 0.5, 0.1, 1.0));
+    put(&mut tex, 8, 7, 6, 1, 8, Color::new(0.75, 0.35, 0.05, 1.0));
+    put(&mut tex, 8, 7, 2, 2, 4, Color::new(0.3, 0.5, 0.15, 1.0));
 
     SpriteSheet::new(tex, ICON, ICON)
 }

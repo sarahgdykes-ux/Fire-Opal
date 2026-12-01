@@ -150,7 +150,7 @@ fn pickups_lie_on_open_ground_with_unique_valid_names() {
             }
         }
     }
-    assert_eq!(found, 5);
+    assert_eq!(found, 8);
 }
 
 #[test]
@@ -187,4 +187,64 @@ fn enemies_stand_on_open_ground_away_from_arrivals_with_valid_groups() {
         }
     }
     assert_eq!(found, 3);
+}
+
+#[test]
+fn fields_are_whole_tiles_of_open_ground_clear_of_everything_else() {
+    let (tiled, objects) = load("village");
+    let fields: Vec<_> = objects.props_of("field").collect();
+    assert_eq!(fields.len(), 1);
+    let tile = tiled.tile_width as f32 * SCALE;
+    for field in fields {
+        let r = field.rect;
+        assert!(r.size().x > 0.0 && r.size().y > 0.0, "a field needs a box");
+        for v in [r.min.x, r.min.y, r.size().x, r.size().y] {
+            assert!((v / tile - (v / tile).round()).abs() < 1e-4, "field '{}' should line up with whole tiles", field.name);
+        }
+        assert!(!overlaps_solid(&tiled, r), "field '{}' touches a wall or water", field.name);
+        for tree in objects.props_of("tree") {
+            let trunk = Rect::from_center(Vec2::new(tree.pos.x, tree.pos.y - 8.0), Vec2::new(14.0, 16.0));
+            assert!(!r.intersects(trunk), "a tree stands in the field");
+        }
+        for npc in objects.props_of("npc") {
+            assert!(!r.contains(npc.pos), "an NPC stands in the field");
+        }
+        for pickup in objects.props_of("pickup") {
+            assert!(!r.expand(Vec2::splat(12.0)).contains(pickup.pos), "pickup '{}' lies in the field", pickup.name);
+        }
+        for foe in objects.props_of("enemy") {
+            assert!(!r.expand(Vec2::splat(30.0)).contains(foe.pos), "enemy '{}' is too near the field", foe.name);
+        }
+        for spawn in &objects.spawns {
+            assert!(!r.intersects(body_rect(spawn.pos)), "spawn '{}' is in the field", spawn.name);
+        }
+        for warp in &objects.warps {
+            assert!(!r.intersects(warp.rect), "the field covers a warp");
+        }
+    }
+}
+
+#[test]
+fn the_cabin_has_a_bed_on_the_floor_clear_of_the_door_and_people() {
+    let (tiled, objects) = load("cabin");
+    let beds: Vec<_> = objects.props_of("bed").collect();
+    assert_eq!(beds.len(), 1);
+    let bed = beds[0].rect;
+    assert!(bed.size().x > 0.0 && bed.size().y > 0.0);
+    assert!(!overlaps_solid(&tiled, bed), "the bed is in a wall");
+    // Room to stand in front of it.
+    let front = Rect::from_center(Vec2::new(bed.center().x, bed.max.y + 16.0), Vec2::new(20.0, 20.0));
+    assert!(!overlaps_solid(&tiled, front), "nowhere to stand in front of the bed");
+    for npc in objects.props_of("npc") {
+        assert!(!bed.expand(Vec2::splat(20.0)).contains(npc.pos), "'{}' is on the bed", npc.name);
+    }
+    for pickup in objects.props_of("pickup") {
+        assert!(!bed.contains(pickup.pos), "pickup '{}' is under the bed", pickup.name);
+    }
+    for spawn in &objects.spawns {
+        assert!(!bed.intersects(body_rect(spawn.pos)), "spawn '{}' is inside the bed", spawn.name);
+    }
+    for warp in &objects.warps {
+        assert!(!bed.intersects(warp.rect));
+    }
 }
