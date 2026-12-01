@@ -7,9 +7,11 @@ members = [
     "engine-tilemap",
     "engine-physics",
     "engine-input",
+    "engine-rpg",
     "engine-ui",
     "engine",
     "examples/platformer",
+    "examples/rpg",
 ]
 resolver = "2"
 

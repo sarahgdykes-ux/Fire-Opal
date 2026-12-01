@@ -410,6 +410,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "engine-rpg"
+version = "0.1.0"
+dependencies = [
+ "engine-core",
+]
+
+[[package]]
 name = "engine-tilemap"
 version = "0.1.0"
 dependencies = [
@@ -1250,6 +1257,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "737970939a87c6fa31e7acad13307bccbb017a073b695b6089a2c484f929e20e"
 dependencies = [
  "bitflags 2.13.2",
+]
+
+[[package]]
+name = "rpg"
+version = "0.1.0"
+dependencies = [
+ "engine",
+ "engine-core",
+ "engine-rpg",
 ]
 
 [[package]]

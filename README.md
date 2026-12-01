@@ -13,6 +13,7 @@ The engine is built with a modular crate structure:
 - **engine-physics**: Rigid body dynamics, AABB colliders, collision detection/resolution, and spatial hash broadphase
 - **engine-input**: Keyboard, mouse, and input mapping system
 - **engine-audio**: Sound loading and playback using rodio (temporarily disabled due to build issues)
+- **engine-rpg**: Top-down RPG building blocks: four-way `Direction`, `TopDownMover` (input to velocity, facing, idle/walk clip names) and `y_sort`
 - **engine-ui**: UI elements (buttons, labels, panels) with layout and interaction
 - **engine**: Main engine loop with winit window integration
 
@@ -102,6 +103,9 @@ cargo test
 
 # Run the platformer example
 cargo run --package platformer
+
+# Run the top-down RPG example (WASD to walk)
+cargo run --package rpg
 ```
 
 **Note**: If you encounter Windows file lock errors during build, try:
