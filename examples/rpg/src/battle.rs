@@ -435,8 +435,8 @@ impl BattleScreen {
                 continue; // fallen
             }
             let slot = self.enemy_slot(i, w);
-            let scale = (((slot.max.x - slot.min.x) - 20.0) / enemies::ART_SIZE as f32).floor().clamp(2.0, 6.0);
-            let size = scale * enemies::ART_SIZE as f32;
+            let scale = (((slot.max.x - slot.min.x) - 20.0) / enemies::art_size() as f32).floor().clamp(2.0, 6.0);
+            let size = scale * enemies::art_size() as f32;
             let x = slot.min.x + ((slot.max.x - slot.min.x) - size) / 2.0;
             enemies::draw(renderer, kind, x, slot.min.y + 10.0, scale);
 
@@ -567,7 +567,7 @@ fn draw_bar(renderer: &mut Renderer, x: f32, y: f32, w: f32, h: f32, fraction: f
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{enemies::{BAT, SLIME}, items::item_db};
+    use crate::{enemies::{bat, slime}, items::item_db};
 
     const CONFIRM: Keys = Keys { confirm: true, back: false, up: false, down: false };
     const BACK: Keys = Keys { confirm: false, back: true, up: false, down: false };
@@ -617,22 +617,22 @@ mod tests {
 
     #[test]
     fn it_opens_on_the_menu_with_an_announcement() {
-        let rig = Rig::new(&hero(), vec![&SLIME], 1);
+        let rig = Rig::new(&hero(), vec![slime()], 1);
         assert_eq!(rig.screen.phase(), Phase::Menu);
         assert_eq!(rig.screen.message(), "Slime appeared!");
-        let rig = Rig::new(&hero(), vec![&SLIME, &BAT], 1);
+        let rig = Rig::new(&hero(), vec![slime(), bat()], 1);
         assert_eq!(rig.screen.message(), "Slime, Bat appeared!");
     }
 
     #[test]
     fn matching_enemies_are_told_apart_by_letter() {
-        assert_eq!(enemy_names(&[&SLIME, &BAT, &SLIME]), ["Slime A", "Bat", "Slime B"]);
-        assert_eq!(enemy_names(&[&SLIME]), ["Slime"]);
+        assert_eq!(enemy_names(&[slime(), bat(), slime()]), ["Slime A", "Bat", "Slime B"]);
+        assert_eq!(enemy_names(&[slime()]), ["Slime"]);
     }
 
     #[test]
     fn attacking_a_lone_enemy_skips_target_choice_and_plays_the_round() {
-        let mut rig = Rig::new(&hero(), vec![&SLIME], 1);
+        let mut rig = Rig::new(&hero(), vec![slime()], 1);
         rig.choose(0);
         assert_eq!(rig.screen.phase(), Phase::Playing);
         let first = rig.screen.message().to_string();
@@ -643,7 +643,7 @@ mod tests {
 
     #[test]
     fn playback_advances_on_a_timer_too() {
-        let mut rig = Rig::new(&hero(), vec![&SLIME], 1);
+        let mut rig = Rig::new(&hero(), vec![slime()], 1);
         rig.choose(1); // Defend: the hero's line, then the slime's
         assert_eq!(rig.screen.phase(), Phase::Playing);
         let first = rig.screen.message().to_string();
@@ -659,7 +659,7 @@ mod tests {
 
     #[test]
     fn several_enemies_means_choosing_a_target_and_back_cancels() {
-        let mut rig = Rig::new(&hero(), vec![&SLIME, &BAT], 2);
+        let mut rig = Rig::new(&hero(), vec![slime(), bat()], 2);
         rig.choose(0);
         assert_eq!(rig.screen.phase(), Phase::Target);
         rig.press(BACK);
@@ -676,7 +676,7 @@ mod tests {
 
     #[test]
     fn the_hero_wins_gains_xp_and_the_result_is_reported_once() {
-        let mut rig = Rig::new(&hero(), vec![&SLIME], 5);
+        let mut rig = Rig::new(&hero(), vec![slime()], 5);
         for _ in 0..30 {
             if rig.screen.phase() == Phase::Result {
                 break;
@@ -689,8 +689,8 @@ mod tests {
             }
         }
         assert_eq!(rig.screen.phase(), Phase::Result);
-        assert_eq!(rig.screen.outcome(), Some(Outcome::Victory { xp: SLIME.xp }));
-        assert_eq!(rig.screen.hero().xp() + if rig.screen.hero().level() > 1 { 10 } else { 0 }, SLIME.xp);
+        assert_eq!(rig.screen.outcome(), Some(Outcome::Victory { xp: slime().xp }));
+        assert_eq!(rig.screen.hero().xp() + if rig.screen.hero().level() > 1 { 10 } else { 0 }, slime().xp);
         assert_eq!(rig.press(NONE), None);
         assert_eq!(rig.press(CONFIRM), Some(Finish::Victory));
         assert_eq!(rig.press(CONFIRM), None, "only once");
@@ -699,7 +699,7 @@ mod tests {
     #[test]
     fn leveling_up_is_announced() {
         // 6 XP is not enough for level 2 (10 needed), but a pack of slimes is.
-        let mut rig = Rig::new(&hero(), vec![&SLIME, &SLIME], 3);
+        let mut rig = Rig::new(&hero(), vec![slime(), slime()], 3);
         for _ in 0..80 {
             if rig.screen.phase() == Phase::Result {
                 break;
@@ -726,7 +726,7 @@ mod tests {
     #[test]
     fn healing_items_need_a_bag_and_a_wound() {
         let db = item_db();
-        let mut rig = Rig::new(&hero(), vec![&SLIME], 7);
+        let mut rig = Rig::new(&hero(), vec![slime()], 7);
         rig.choose(2);
         assert_eq!(rig.screen.phase(), Phase::Menu);
         assert!(rig.screen.notice().contains("nothing to heal"));
@@ -747,7 +747,7 @@ mod tests {
         let db = item_db();
         let mut wounded = hero();
         wounded.set_hp(3);
-        let mut rig = Rig::new(&wounded, vec![&SLIME], 11);
+        let mut rig = Rig::new(&wounded, vec![slime()], 11);
         rig.bag.add(&db, "potion", 2).unwrap();
         rig.press(DOWN);
         rig.press(DOWN);
@@ -765,7 +765,7 @@ mod tests {
         let db = item_db();
         let mut wounded = hero();
         wounded.set_hp(3);
-        let mut rig = Rig::new(&wounded, vec![&SLIME], 11);
+        let mut rig = Rig::new(&wounded, vec![slime()], 11);
         rig.bag.add(&db, "apple", 1).unwrap();
         rig.press(DOWN);
         rig.press(DOWN);
@@ -779,7 +779,7 @@ mod tests {
     fn losing_is_reported_and_the_hero_ends_at_zero() {
         let mut weak = hero();
         weak.set_hp(1);
-        let mut rig = Rig::new(&weak, vec![&BAT, &BAT], 4);
+        let mut rig = Rig::new(&weak, vec![bat(), bat()], 4);
         let mut done = None;
         for _ in 0..60 {
             match rig.screen.phase() {
@@ -808,7 +808,7 @@ mod tests {
         fast.gain_xp(10 + 4 * 2 + 6 * 9 + 100); // a few levels
         let mut fled = 0;
         for seed in 0..20 {
-            let mut rig = Rig::new(&fast, vec![&SLIME], seed);
+            let mut rig = Rig::new(&fast, vec![slime()], seed);
             rig.choose(4);
             rig.finish_round();
             if rig.screen.phase() == Phase::Result && rig.press(CONFIRM) == Some(Finish::Fled) {
@@ -821,7 +821,7 @@ mod tests {
     #[test]
     fn drawing_every_phase_does_not_panic_and_covers_the_screen() {
         let db = item_db();
-        let mut rig = Rig::new(&hero(), vec![&SLIME, &BAT, &SLIME], 9);
+        let mut rig = Rig::new(&hero(), vec![slime(), bat(), slime()], 9);
         rig.bag.add(&db, "potion", 1).unwrap();
         let mut renderer = Renderer::new(800, 600);
         rig.screen.draw(&mut renderer); // Menu
@@ -837,7 +837,7 @@ mod tests {
 
     /// A fight against one slime, with treats in the bag and room in the ranch.
     fn tame_rig(seed: u64) -> Rig {
-        let mut rig = Rig::new(&hero(), vec![&SLIME], seed);
+        let mut rig = Rig::new(&hero(), vec![slime()], seed);
         rig.bag.add(&rig.db, TREAT, 5).unwrap();
         rig.screen.set_ranch_room(2);
         rig
@@ -845,7 +845,7 @@ mod tests {
 
     #[test]
     fn taming_needs_a_treat_and_room_and_a_tameable_target() {
-        let mut rig = Rig::new(&hero(), vec![&SLIME], 1);
+        let mut rig = Rig::new(&hero(), vec![slime()], 1);
         rig.screen.set_ranch_room(2);
         rig.choose(3);
         assert_eq!(rig.screen.phase(), Phase::Menu);
@@ -894,7 +894,7 @@ mod tests {
 
     #[test]
     fn the_odds_show_in_the_target_list_and_back_cancels() {
-        let mut rig = Rig::new(&hero(), vec![&SLIME, &BAT], 3);
+        let mut rig = Rig::new(&hero(), vec![slime(), bat()], 3);
         rig.bag.add(&rig.db, TREAT, 1).unwrap();
         rig.screen.set_ranch_room(1);
         rig.choose(3);
@@ -908,7 +908,7 @@ mod tests {
 
     #[test]
     fn the_ranch_room_limits_how_many_one_fight_can_tame() {
-        let mut rig = Rig::new(&hero(), vec![&SLIME, &SLIME], 9);
+        let mut rig = Rig::new(&hero(), vec![slime(), slime()], 9);
         rig.bag.add(&rig.db, TREAT, 9).unwrap();
         rig.screen.set_ranch_room(1);
         // Whatever happens, never more than 1 can be tamed.
@@ -929,8 +929,8 @@ mod tests {
 
     #[test]
     fn a_companion_joins_the_fight_and_is_drawn() {
-        let mut rig = Rig::new(&hero(), vec![&SLIME], 4);
-        rig.screen = BattleScreen::new(&hero(), vec![&SLIME], 4).unwrap().with_ally(&BAT, Stats::new(20, 9, 0, 9)).unwrap();
+        let mut rig = Rig::new(&hero(), vec![slime()], 4);
+        rig.screen = BattleScreen::new(&hero(), vec![slime()], 4).unwrap().with_ally(bat(), Stats::new(20, 9, 0, 9)).unwrap();
         assert!(rig.screen.ally_standing());
         let mut renderer = Renderer::new(800, 600);
         rig.screen.draw(&mut renderer);
@@ -950,8 +950,8 @@ mod tests {
     fn a_victory_with_a_standing_companion_says_it_grew_fonder() {
         let mut found = false;
         for seed in 0..30 {
-            let mut rig = Rig::new(&hero(), vec![&SLIME], seed);
-            rig.screen = BattleScreen::new(&hero(), vec![&SLIME], seed).unwrap().with_ally(&BAT, Stats::new(60, 30, 0, 9)).unwrap();
+            let mut rig = Rig::new(&hero(), vec![slime()], seed);
+            rig.screen = BattleScreen::new(&hero(), vec![slime()], seed).unwrap().with_ally(bat(), Stats::new(60, 30, 0, 9)).unwrap();
             for _ in 0..10 {
                 match rig.screen.phase() {
                     Phase::Menu => rig.choose(1),
@@ -971,14 +971,14 @@ mod tests {
 
     #[test]
     fn a_fallen_companion_is_shown_resting_and_earns_no_fondness() {
-        let mut rig = Rig::new(&hero(), vec![&SLIME], 2);
-        rig.screen = BattleScreen::new(&hero(), vec![&SLIME], 2).unwrap().with_ally(&BAT, Stats::new(1, 1, 0, 1)).unwrap();
+        let mut rig = Rig::new(&hero(), vec![slime()], 2);
+        rig.screen = BattleScreen::new(&hero(), vec![slime()], 2).unwrap().with_ally(bat(), Stats::new(1, 1, 0, 1)).unwrap();
         rig.screen.battle.submit(Action::Defend).ok();
         // Force the ally down regardless of luck, then check the screen copes.
         rig.screen.shown_ally_hp = Some(0);
         let mut renderer = Renderer::new(800, 600);
         rig.screen.draw(&mut renderer);
-        let plain = BattleScreen::new(&hero(), vec![&SLIME], 2).unwrap();
+        let plain = BattleScreen::new(&hero(), vec![slime()], 2).unwrap();
         assert!(!plain.ally_standing(), "no companion means not standing");
     }
 }

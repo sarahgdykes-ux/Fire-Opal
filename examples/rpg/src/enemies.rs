@@ -1,12 +1,15 @@
-//! The kinds of enemy: their stats and their pictures (drawn from text art,
-//! like the rest of the example's graphics).
+//! The kinds of enemy: their stats and their pictures. Both come from
+//! `assets/data/enemies.json` (the pictures are text art, like the rest of
+//! the example's graphics). How easily one can be tamed comes from the
+//! species of the same id in `species.json`; enemies without a species
+//! can't be tamed.
+
+use std::sync::OnceLock;
 
 use engine::Texture;
 use engine_core::{Color, Rect, Vec2};
 use engine_graphics::Renderer;
 use engine_rpg::Stats;
-
-pub const ART_SIZE: usize = 16;
 
 #[derive(Debug)]
 pub struct EnemyKind {
@@ -18,10 +21,10 @@ pub struct EnemyKind {
     pub speed: u32,
     /// XP awarded for defeating one.
     pub xp: u32,
-    /// How easily it can be tamed, 0.0 (not at all) to 1.0. Its id is also its species.
+    /// How easily it can be tamed, 0.0 (not at all) to 1.0. Taken from the species with the same id.
     pub tameness: f32,
-    /// 16 rows of 16 characters; `.` is empty, the rest are colours (see `colour`).
-    pub art: [&'static str; ART_SIZE],
+    /// Square rows of text; `.` is empty, the rest are palette colours (see `colour`).
+    pub art: Vec<&'static str>,
 }
 
 impl EnemyKind {
@@ -30,68 +33,60 @@ impl EnemyKind {
     }
 }
 
-pub const SLIME: EnemyKind = EnemyKind {
-    id: "slime",
-    name: "Slime",
-    max_hp: 10,
-    attack: 4,
-    defense: 0,
-    speed: 3,
-    xp: 6,
-    tameness: 0.7,
-    art: [
-        "................",
-        "................",
-        "................",
-        "................",
-        ".....gggggg.....",
-        "....gggggggg....",
-        "...gggggggggg...",
-        "..ggwwggggwwgg..",
-        "..ggwkggggwkgg..",
-        ".gggggggggggggg.",
-        ".ggggggkkgggggg.",
-        ".GGGGGGGGGGGGGG.",
-        "...GGGGGGGGGG...",
-        "................",
-        "................",
-        "................",
-    ],
-};
+struct Registry {
+    kinds: Vec<EnemyKind>,
+    palette: Vec<(char, Color)>,
+}
 
-pub const BAT: EnemyKind = EnemyKind {
-    id: "bat",
-    name: "Bat",
-    max_hp: 8,
-    attack: 5,
-    defense: 0,
-    speed: 8,
-    xp: 8,
-    tameness: 0.45,
-    art: [
-        "................",
-        "................",
-        "................",
-        "..p..P....P..p..",
-        "..pp.PP..PP.pp..",
-        "..pppPPPPPPppp..",
-        "..pppPrPPrPppp..",
-        "..ppppPPPPpppp..",
-        "..pppp.PP.pppp..",
-        "..p....PP....p..",
-        "................",
-        "................",
-        "................",
-        "................",
-        "................",
-        "................",
-    ],
-};
+/// Reads the enemy data once. A broken data file stops the game with a message saying where.
+fn registry() -> &'static Registry {
+    static REGISTRY: OnceLock<Registry> = OnceLock::new();
+    REGISTRY.get_or_init(|| {
+        let data = engine_rpg::parse_enemies(include_str!("../assets/data/enemies.json")).unwrap_or_else(|e| panic!("{e}"));
+        let species = crate::creatures::species_db(&crate::items::item_db());
+        let leak = |s: &str| -> &'static str { Box::leak(s.to_string().into_boxed_str()) };
+        let kinds = data
+            .enemies
+            .iter()
+            .map(|e| EnemyKind {
+                id: leak(&e.id),
+                name: leak(&e.name),
+                max_hp: e.max_hp,
+                attack: e.attack,
+                defense: e.defense,
+                speed: e.speed,
+                xp: e.xp,
+                tameness: species.get(&e.id).map_or(0.0, |s| s.tameness),
+                art: e.art.iter().map(|row| leak(row)).collect(),
+            })
+            .collect();
+        let palette = data.palette.iter().map(|&(c, [r, g, b])| (c, Color::new(r as f32 / 255.0, g as f32 / 255.0, b as f32 / 255.0, 1.0))).collect();
+        Registry { kinds, palette }
+    })
+}
 
-pub const ALL: [&EnemyKind; 2] = [&SLIME, &BAT];
+/// Every kind of enemy, in the order of the data file.
+pub fn all() -> &'static [EnemyKind] {
+    &registry().kinds
+}
+
+/// Width and height of every enemy's art in art pixels.
+pub fn art_size() -> usize {
+    all().first().map_or(0, |k| k.art.len())
+}
 
 pub fn kind(id: &str) -> Option<&'static EnemyKind> {
-    ALL.iter().copied().find(|k| k.id == id)
+    all().iter().find(|k| k.id == id)
+}
+
+#[cfg(test)]
+pub fn slime() -> &'static EnemyKind {
+    kind("slime").expect("enemies.json defines 'slime'")
+}
+
+#[cfg(test)]
+pub fn bat() -> &'static EnemyKind {
+    kind("bat").expect("enemies.json defines 'bat'")
 }
 
 /// Splits a map's `kinds` property ("slime,bat") into kinds, 1 to
@@ -108,21 +103,13 @@ pub fn parse_kinds(text: &str) -> Result<Vec<&'static EnemyKind>, String> {
 }
 
 fn colour(c: char) -> Option<Color> {
-    Some(match c {
-        'g' => Color::new(0.35, 0.80, 0.35, 1.0),
-        'G' => Color::new(0.20, 0.50, 0.25, 1.0),
-        'p' => Color::new(0.55, 0.35, 0.70, 1.0),
-        'P' => Color::new(0.35, 0.20, 0.50, 1.0),
-        'w' => Color::WHITE,
-        'k' => Color::new(0.05, 0.05, 0.08, 1.0),
-        'r' => Color::new(0.95, 0.20, 0.20, 1.0),
-        _ => return None,
-    })
+    registry().palette.iter().find(|(k, _)| *k == c).map(|(_, colour)| *colour)
 }
 
 /// The kind's picture as a texture, for drawing in the world.
 pub fn make_texture(kind: &EnemyKind) -> Texture {
-    let mut tex = Texture::new(ART_SIZE as u32, ART_SIZE as u32);
+    let size = kind.art.len() as u32;
+    let mut tex = Texture::new(size, size);
     for (y, row) in kind.art.iter().enumerate() {
         for (x, c) in row.chars().enumerate() {
             if let Some(color) = colour(c) {
@@ -152,20 +139,20 @@ mod tests {
 
     #[test]
     fn every_kind_has_square_art_and_sane_stats() {
-        for k in ALL {
-            assert_eq!(k.art.len(), ART_SIZE);
+        for k in all() {
+            assert_eq!(k.art.len(), art_size());
             for row in k.art.iter() {
-                assert_eq!(row.chars().count(), ART_SIZE, "{}", k.id);
+                assert_eq!(row.chars().count(), art_size(), "{}", k.id);
                 assert!(row.chars().all(|c| c == '.' || colour(c).is_some()), "{}: unknown colour in {row}", k.id);
             }
             assert!(k.art.iter().any(|r| r.chars().any(|c| c != '.')), "{} is invisible", k.id);
             assert!(k.max_hp > 0 && k.attack > 0 && k.speed > 0 && k.xp > 0, "{}", k.id);
             assert_eq!(kind(k.id).unwrap().name, k.name);
         }
-        let mut ids: Vec<_> = ALL.iter().map(|k| k.id).collect();
+        let mut ids: Vec<_> = all().iter().map(|k| k.id).collect();
         ids.sort();
         ids.dedup();
-        assert_eq!(ids.len(), ALL.len(), "ids are unique");
+        assert_eq!(ids.len(), all().len(), "ids are unique");
     }
 
     #[test]
@@ -180,7 +167,7 @@ mod tests {
     #[test]
     fn a_level_one_hero_beats_each_kind_nearly_always() {
         use engine_rpg::{Action, Battle, Hero, Outcome, Rng};
-        for k in ALL {
+        for k in all() {
             let mut wins = 0;
             for seed in 0..200 {
                 let hero = Hero::new("Hero");

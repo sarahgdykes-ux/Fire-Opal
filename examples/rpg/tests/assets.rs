@@ -155,8 +155,7 @@ fn pickups_lie_on_open_ground_with_unique_valid_names() {
 
 #[test]
 fn enemies_stand_on_open_ground_away_from_arrivals_with_valid_groups() {
-    // Keep in step with src/enemies.rs.
-    const KINDS: [&str; 2] = ["slime", "bat"];
+    let kinds_known: Vec<String> = engine_rpg::parse_enemies(include_str!("../assets/data/enemies.json")).expect("enemies.json is valid").enemies.into_iter().map(|e| e.id).collect();
     let mut found = 0;
     for (name, _) in MAPS {
         let (tiled, objects) = load(name);
@@ -172,7 +171,7 @@ fn enemies_stand_on_open_ground_away_from_arrivals_with_valid_groups() {
             let kinds = foe.properties.get_str("kinds").unwrap_or_else(|| panic!("{name}: '{label}' needs 'kinds'"));
             let list: Vec<&str> = kinds.split(',').map(str::trim).collect();
             assert!((1..=4).contains(&list.len()), "{name}: '{label}' needs 1 to 4 kinds");
-            assert!(list.iter().all(|k| KINDS.contains(k)), "{name}: '{label}' has an unknown kind in '{kinds}'");
+            assert!(list.iter().all(|k| kinds_known.iter().any(|known| known == k)), "{name}: '{label}' has an unknown kind in '{kinds}'");
 
             let rect = Rect::from_center(Vec2::new(foe.pos.x, foe.pos.y - 8.0), Vec2::new(28.0, 20.0));
             assert!(!overlaps_solid(&tiled, rect), "{name}: '{label}' stands in a wall");
