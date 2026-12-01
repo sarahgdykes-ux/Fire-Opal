@@ -11,6 +11,16 @@
         { "item": "apple", "price": 8 },
         { "item": "treat", "price": 15 }
       ]
+    },
+    {
+      "id": "forager",
+      "name": "Forager's Stall",
+      "listings": [
+        { "item": "mushroom", "price": 25 },
+        { "item": "berry", "price": 14 },
+        { "item": "treat", "price": 15 },
+        { "item": "potion", "price": 40 }
+      ]
     }
   ]
 }

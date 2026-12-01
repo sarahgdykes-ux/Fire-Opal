@@ -9,9 +9,10 @@ const SCALE: f32 = 2.0;
 const PLAYER_BOX: f32 = 20.0; // keep in step with src/main.rs
 const FEET_OFFSET: f32 = PLAYER_BOX / 2.0;
 
-const MAPS: [(&str, &str); 2] = [
+const MAPS: [(&str, &str); 3] = [
     ("village", include_str!("../assets/village.json")),
     ("cabin", include_str!("../assets/cabin.json")),
+    ("forest", include_str!("../assets/forest.json")),
 ];
 
 fn load(name: &str) -> (TiledMap, MapObjects) {
@@ -93,11 +94,13 @@ fn warps_sit_on_walkable_tiles() {
 
 #[test]
 fn trees_stand_on_open_ground() {
-    let (tiled, objects) = load("village");
-    assert_eq!(objects.props_of("tree").count(), 9);
-    for tree in objects.props_of("tree") {
-        let probe = Rect::from_center(Vec2::new(tree.pos.x, tree.pos.y - 8.0), Vec2::new(14.0, 16.0));
-        assert!(!overlaps_solid(&tiled, probe), "a tree at {:?} is in a wall", tree.pos);
+    for (name, count) in [("village", 9), ("cabin", 0), ("forest", 19)] {
+        let (tiled, objects) = load(name);
+        assert_eq!(objects.props_of("tree").count(), count, "{name}");
+        for tree in objects.props_of("tree") {
+            let probe = Rect::from_center(Vec2::new(tree.pos.x, tree.pos.y - 8.0), Vec2::new(14.0, 16.0));
+            assert!(!overlaps_solid(&tiled, probe), "{name}: a tree at {:?} is in a wall", tree.pos);
+        }
     }
 }
 
@@ -124,7 +127,7 @@ fn npcs_stand_on_open_ground_clear_of_spawns_and_have_something_to_say() {
             }
         }
     }
-    assert_eq!(found, 3, "the Elder, the Merchant and the Hermit");
+    assert_eq!(found, 4, "the Elder, the Merchant, the Hermit and the Forager");
 }
 
 #[test]
@@ -150,7 +153,7 @@ fn pickups_lie_on_open_ground_with_unique_valid_names() {
             }
         }
     }
-    assert_eq!(found, 8);
+    assert_eq!(found, 14, "8 in the village and cabin, 6 in the forest");
 }
 
 #[test]
@@ -185,7 +188,7 @@ fn enemies_stand_on_open_ground_away_from_arrivals_with_valid_groups() {
             }
         }
     }
-    assert_eq!(found, 3);
+    assert_eq!(found, 7, "3 in the village, 4 in the forest");
 }
 
 #[test]
@@ -253,6 +256,9 @@ fn forage_marks_are_booleans_on_pickups() {
     let (_, objects) = load("village");
     let foraged: Vec<_> = objects.props_of("pickup").filter(|p| p.properties.get_bool("forage") == Some(true)).collect();
     assert_eq!(foraged.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["apple1", "apple2", "apple3"]);
+    let (_, forest) = load("forest");
+    let foraged: Vec<_> = forest.props_of("pickup").filter(|p| p.properties.get_bool("forage") == Some(true)).collect();
+    assert_eq!(foraged.len(), 6, "every forest pickup regrows");
     for (name, _) in MAPS {
         let (_, objects) = load(name);
         for p in objects.props_of("pickup") {
@@ -293,4 +299,26 @@ fn the_village_has_a_barn_with_room_in_front_and_clear_surroundings() {
         assert!(!margin.intersects(warp.rect), "the barn blocks a warp");
     }
     assert_eq!(objects.props_of("barn").count() + load("cabin").1.props_of("barn").count(), 1, "only the village has a barn");
+}
+
+#[test]
+fn the_forest_is_joined_to_the_village_and_its_shop_and_items_exist() {
+    let (_, village) = load("village");
+    let (_, forest) = load("forest");
+    assert!(village.warps.iter().any(|w| w.map == "forest" && w.spawn == "gate"), "the village needs a way into the forest");
+    assert!(forest.warps.iter().any(|w| w.map == "village" && w.spawn == "forest_gate"), "the forest needs a way home");
+    for kind in ["field", "bed", "barn"] {
+        assert_eq!(forest.props_of(kind).count(), 0, "the forest has no {kind}");
+    }
+    let items = engine_rpg::parse_items(include_str!("../assets/data/items.json")).expect("items.json is valid");
+    for p in forest.props_of("pickup") {
+        let id = p.properties.get_str("item").unwrap();
+        assert!(items.get(id).is_some(), "forest pickup '{}' gives unknown item '{id}'", p.name);
+    }
+    let shops = engine_rpg::parse_shops(include_str!("../assets/data/shops.json"), &items).expect("shops.json is valid");
+    for npc in forest.props_of("npc") {
+        if let Some(id) = npc.properties.get_str("shop") {
+            assert!(shops.get(id).is_some(), "'{}' runs unknown shop '{id}'", npc.name);
+        }
+    }
 }

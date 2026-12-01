@@ -6,7 +6,11 @@
     "P": "#593380",
     "w": "#ffffff",
     "k": "#0d0d14",
-    "r": "#f23333"
+    "r": "#f23333",
+    "R": "#d92626",
+    "c": "#f2e6bf",
+    "o": "#e68019",
+    "O": "#a64d0d"
   },
   "enemies": [
     {
@@ -49,6 +53,50 @@
         "................",
         "................",
         "................",
+        "................",
+        "................"
+      ]
+    },
+    {
+      "id": "shroomling", "name": "Shroomling",
+      "hp": 14, "attack": 5, "defense": 1, "speed": 2, "xp": 10,
+      "art": [
+        "................",
+        "................",
+        "....RRRRRRRR....",
+        "..RRRwwRRRRRRR..",
+        ".RRRwwwRRRRwwRR.",
+        ".RRRRRRRRRRwwRR.",
+        ".RRwwRRRRRRRRRR.",
+        "..RRRRRRRRRRRR..",
+        "....cccccccc....",
+        "....ccwkcwkc....",
+        "....cccccccc....",
+        "....cccrrccc....",
+        ".....cccccc.....",
+        ".....cc..cc.....",
+        "................",
+        "................"
+      ]
+    },
+    {
+      "id": "fox", "name": "Fox",
+      "hp": 12, "attack": 6, "defense": 0, "speed": 9, "xp": 12,
+      "art": [
+        "................",
+        "................",
+        ".O............O.",
+        ".oO..........Oo.",
+        ".ooO........Ooo.",
+        "..oooOoooooOooo.",
+        "..ooooooooooooo.",
+        "..oowkoooookwoo.",
+        "..ooooooooooooo.",
+        "...oooocccooooo.",
+        "...ooooccccoooo.",
+        "....ooookkcooo..",
+        ".....oooccooo...",
+        "......oooooo....",
         "................",
         "................"
       ]

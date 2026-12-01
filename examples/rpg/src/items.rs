@@ -23,7 +23,7 @@ fn put(tex: &mut Texture, icon: u32, x: i32, y: i32, w: i32, h: i32, color: Colo
 
 /// A sheet of 16x16 icons, in the order of the items' `icon` numbers.
 pub fn make_item_sheet() -> SpriteSheet {
-    let mut tex = Texture::new(ICON * 12, ICON);
+    let mut tex = Texture::new(ICON * 16, ICON);
 
     // 0: apple
     let red = Color::new(0.85, 0.15, 0.15, 1.0);
@@ -99,6 +99,34 @@ pub fn make_item_sheet() -> SpriteSheet {
     put(&mut tex, 11, 3, 8, 10, 3, fluff);
     put(&mut tex, 11, 5, 5, 6, 8, fluff);
     put(&mut tex, 11, 6, 6, 3, 2, Color::new(0.75, 0.65, 0.85, 1.0));
+
+    // 12: mushroom
+    put(&mut tex, 12, 3, 4, 10, 5, Color::new(0.85, 0.15, 0.15, 1.0));
+    put(&mut tex, 12, 4, 3, 8, 7, Color::new(0.85, 0.15, 0.15, 1.0));
+    put(&mut tex, 12, 5, 4, 2, 2, Color::WHITE);
+    put(&mut tex, 12, 9, 6, 2, 2, Color::WHITE);
+    put(&mut tex, 12, 6, 9, 4, 5, Color::new(0.95, 0.9, 0.75, 1.0));
+    // 13: forest berries (a bunch of three)
+    let berry = Color::new(0.45, 0.15, 0.6, 1.0);
+    put(&mut tex, 13, 3, 8, 5, 5, berry);
+    put(&mut tex, 13, 8, 8, 5, 5, berry);
+    put(&mut tex, 13, 5, 4, 5, 5, berry);
+    put(&mut tex, 13, 4, 9, 1, 1, Color::new(0.8, 0.6, 0.9, 1.0));
+    put(&mut tex, 13, 7, 2, 2, 2, leaf);
+    // 14: spore dust (a little pouch)
+    let pouch = Color::new(0.55, 0.4, 0.25, 1.0);
+    put(&mut tex, 14, 4, 6, 8, 8, pouch);
+    put(&mut tex, 14, 5, 4, 6, 3, pouch);
+    put(&mut tex, 14, 6, 3, 4, 1, Color::new(0.9, 0.8, 0.3, 1.0));
+    put(&mut tex, 14, 6, 9, 1, 1, Color::new(0.8, 0.95, 0.6, 1.0));
+    put(&mut tex, 14, 9, 8, 1, 1, Color::new(0.8, 0.95, 0.6, 1.0));
+    put(&mut tex, 14, 8, 11, 1, 1, Color::new(0.8, 0.95, 0.6, 1.0));
+    // 15: fox fur (a russet tuft)
+    let fur = Color::new(0.9, 0.5, 0.1, 1.0);
+    put(&mut tex, 15, 4, 7, 8, 5, fur);
+    put(&mut tex, 15, 3, 8, 10, 3, fur);
+    put(&mut tex, 15, 5, 5, 6, 8, fur);
+    put(&mut tex, 15, 6, 10, 4, 2, Color::new(0.97, 0.9, 0.75, 1.0));
 
     SpriteSheet::new(tex, ICON, ICON)
 }

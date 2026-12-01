@@ -53,9 +53,10 @@ const PLAYER_BOX: f32 = 20.0; // collision box is a square around the body centr
 const FEET_OFFSET: f32 = PLAYER_BOX / 2.0; // box centre to the ground contact point
 
 /// Every map the game can load, by the name warps refer to.
-const MAPS: [(&str, &str); 2] = [
+const MAPS: [(&str, &str); 3] = [
     ("village", include_str!("../assets/village.json")),
     ("cabin", include_str!("../assets/cabin.json")),
+    ("forest", include_str!("../assets/forest.json")),
 ];
 /// How far in front of the player (world units) they can reach to talk.
 const TALK_REACH: f32 = 14.0;
@@ -1806,10 +1807,25 @@ mod tests {
     #[test]
     fn the_border_wall_holds_the_player_and_shows_idle() {
         let mut game = RpgGame::new();
+        // Off the road: the road's east end is the way into the forest.
+        game.pos = Vec2::new(game.pos.x, 12.0 * 32.0 + 16.0);
+        game.prev_pos = game.pos;
         settle(&mut game, Vec2::new(1.0, 0.0), 1200); // far longer than the walk to the east wall
         assert!(!game.area.map.overlaps_solid(RpgGame::player_rect_at(game.pos)));
-        assert_eq!(game.area.name, "village", "walking along the path doesn't warp");
+        assert_eq!(game.area.name, "village", "walking along open ground doesn't warp");
         assert_eq!(game.mover.clip(), "idle_right");
+    }
+
+    #[test]
+    fn the_east_road_leads_into_the_forest_and_back_without_bouncing() {
+        let mut game = RpgGame::new();
+        settle(&mut game, Vec2::new(1.0, 0.0), 1200);
+        assert_eq!(game.area.name, "forest", "the road ends at the forest gate");
+        assert!(!game.area.foes.is_empty(), "the forest has wild creatures");
+        settle(&mut game, Vec2::new(0.0, 0.0), 30);
+        assert_eq!(game.area.name, "forest", "arriving does not warp straight back");
+        settle(&mut game, Vec2::new(-1.0, 0.0), 1200);
+        assert_eq!(game.area.name, "village", "the west end of the forest road leads home");
     }
 
     #[test]

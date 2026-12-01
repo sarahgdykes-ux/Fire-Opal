@@ -1,6 +1,8 @@
 {
   "species": [
     {"id": "slime", "name": "Slime", "tameness": 0.7, "favorite": "apple", "product": "slime_jelly", "fighter": {"hp": 14, "attack": 4, "defense": 0, "speed": 3}},
-    {"id": "bat", "name": "Bat", "tameness": 0.45, "favorite": "turnip", "product": "bat_down", "fighter": {"hp": 9, "attack": 5, "defense": 0, "speed": 7}}
+    {"id": "bat", "name": "Bat", "tameness": 0.45, "favorite": "turnip", "product": "bat_down", "fighter": {"hp": 9, "attack": 5, "defense": 0, "speed": 7}},
+    {"id": "shroomling", "name": "Shroomling", "tameness": 0.6, "favorite": "mushroom", "product": "spore_dust", "fighter": {"hp": 16, "attack": 5, "defense": 1, "speed": 2}},
+    {"id": "fox", "name": "Fox", "tameness": 0.4, "favorite": "berry", "product": "fox_fur", "fighter": {"hp": 12, "attack": 6, "defense": 0, "speed": 9}}
   ]
 }
