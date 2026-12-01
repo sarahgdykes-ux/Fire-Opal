@@ -27,6 +27,8 @@ pub struct Prop {
     pub name: String,
     /// Where it stands (see `MapObject::anchor`).
     pub pos: Vec2,
+    /// The box it covers, for objects drawn as boxes in Tiled (a point has no size).
+    pub rect: Rect,
     /// The object's custom properties from Tiled (e.g. an NPC's `text`).
     pub properties: Properties,
 }
@@ -110,6 +112,13 @@ impl MapObjects {
                         kind: kind.to_string(),
                         name: o.name.clone(),
                         pos,
+                        rect: {
+                            let [left, top, w, h] = o.rect();
+                            Rect::from_min_size(
+                                Vec2::new((left * s) as f32, (top * s) as f32),
+                                Vec2::new((w * s) as f32, (h * s) as f32),
+                            )
+                        },
                         properties: o.properties.clone(),
                     }),
                 }

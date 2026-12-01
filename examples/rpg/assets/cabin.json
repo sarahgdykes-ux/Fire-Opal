@@ -161,6 +161,18 @@
        "value": 1
       }
      ]
+    },
+    {
+     "id": 20,
+     "name": "bed",
+     "type": "bed",
+     "class": "bed",
+     "x": 16,
+     "y": 16,
+     "width": 32,
+     "height": 32,
+     "rotation": 0,
+     "visible": true
     }
    ]
   }

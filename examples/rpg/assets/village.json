@@ -10,7 +10,7 @@
  "tilewidth": 16,
  "tileheight": 16,
  "nextlayerid": 3,
- "nextobjectid": 303,
+ "nextobjectid": 314,
  "tilesets": [
   {
    "firstgid": 1,
@@ -444,6 +444,93 @@
        "name": "kinds",
        "type": "string",
        "value": "bat"
+      }
+     ]
+    },
+    {
+     "id": 310,
+     "name": "farm",
+     "type": "field",
+     "class": "field",
+     "x": 400,
+     "y": 288,
+     "width": 112,
+     "height": 80,
+     "rotation": 0,
+     "visible": true
+    },
+    {
+     "id": 311,
+     "name": "turnipseeds",
+     "type": "pickup",
+     "class": "pickup",
+     "x": 416,
+     "y": 272,
+     "width": 0,
+     "height": 0,
+     "point": true,
+     "rotation": 0,
+     "visible": true,
+     "properties": [
+      {
+       "name": "item",
+       "type": "string",
+       "value": "turnip_seed"
+      },
+      {
+       "name": "qty",
+       "type": "int",
+       "value": 8
+      }
+     ]
+    },
+    {
+     "id": 312,
+     "name": "tomatoseeds",
+     "type": "pickup",
+     "class": "pickup",
+     "x": 432,
+     "y": 272,
+     "width": 0,
+     "height": 0,
+     "point": true,
+     "rotation": 0,
+     "visible": true,
+     "properties": [
+      {
+       "name": "item",
+       "type": "string",
+       "value": "tomato_seed"
+      },
+      {
+       "name": "qty",
+       "type": "int",
+       "value": 4
+      }
+     ]
+    },
+    {
+     "id": 313,
+     "name": "pumpkinseeds",
+     "type": "pickup",
+     "class": "pickup",
+     "x": 448,
+     "y": 272,
+     "width": 0,
+     "height": 0,
+     "point": true,
+     "rotation": 0,
+     "visible": true,
+     "properties": [
+      {
+       "name": "item",
+       "type": "string",
+       "value": "pumpkin_seed"
+      },
+      {
+       "name": "qty",
+       "type": "int",
+       "value": 4
       }
      ]
     }
