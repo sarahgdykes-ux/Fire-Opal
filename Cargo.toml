@@ -8,6 +8,7 @@ members = [
     "engine-physics",
     "engine-input",
     "engine-rpg",
+    "engine-tiled",
     "engine-ui",
     "engine",
     "examples/platformer",

@@ -414,7 +414,12 @@ name = "engine-rpg"
 version = "0.1.0"
 dependencies = [
  "engine-core",
+ "engine-tiled",
 ]
+
+[[package]]
+name = "engine-tiled"
+version = "0.1.0"
 
 [[package]]
 name = "engine-tilemap"
@@ -422,6 +427,7 @@ version = "0.1.0"
 dependencies = [
  "engine-core",
  "engine-graphics",
+ "engine-tiled",
 ]
 
 [[package]]
@@ -1266,6 +1272,7 @@ dependencies = [
  "engine",
  "engine-core",
  "engine-rpg",
+ "engine-tiled",
 ]
 
 [[package]]

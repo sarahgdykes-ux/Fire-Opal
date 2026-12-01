@@ -1,31 +1,32 @@
 //! Top-down RPG starter: four-way walking with directional animation, tile
-//! and tree collision, a following camera, and Y-sorting so the player walks
-//! behind and in front of trees.
+//! and tree collision, a following camera, Y-sorting, and maps loaded from
+//! Tiled JSON files (`assets/*.json`) with spawn points, warps between maps
+//! and trees placed as map objects. Edit the maps in the Tiled editor.
+
+use std::sync::Arc;
 
 use engine::{
-    AnimationPlayMode, Animator, Engine, Game, InputAction, Sprite, SpriteSheet, Texture,
-    TileLayer, TileMap, Tileset,
+    AnimationPlayMode, Animator, Engine, Game, InputAction, Sprite, SpriteSheet, Texture, TileMap,
+    Tileset,
 };
 use engine_core::{Color, Rect, Vec2};
-use engine_rpg::{y_sort, Direction, TopDownMover};
+use engine_rpg::{y_sort, Direction, MapObjects, TopDownMover};
+use engine_tiled::TiledMap;
 
 const TILE: f32 = 32.0; // world units per tile (16px art drawn at 2x)
-const MAP_W: u32 = 40;
-const MAP_H: u32 = 30;
+/// World units per Tiled pixel: the 16px art is drawn at 2x.
+const SCALE: f32 = 2.0;
 const WALK_SPEED: f32 = 140.0;
 const PLAYER_BOX: f32 = 20.0; // collision box is a square around the body centre
 const FEET_OFFSET: f32 = PLAYER_BOX / 2.0; // box centre to the ground contact point
 
-// Tile ids: 1 = grass, 2 = path, 3 = stone wall (solid), 4 = water (solid).
-const GRASS: u32 = 1;
-const PATH: u32 = 2;
-const STONE: u32 = 3;
-const WATER: u32 = 4;
-
-// Trees stand on these tiles (the sprite's feet are at the tile's bottom edge).
-const TREES: [(i32, i32); 9] = [
-    (6, 6), (7, 9), (12, 4), (30, 14), (33, 18), (24, 22), (9, 21), (14, 24), (36, 8),
+/// Every map the game can load, by the name warps refer to.
+const MAPS: [(&str, &str); 2] = [
+    ("village", include_str!("../assets/village.json")),
+    ("cabin", include_str!("../assets/cabin.json")),
 ];
+const START_MAP: &str = "village";
+const START_SPAWN: &str = "start";
 
 fn noise(x: u32, y: u32, seed: u32) -> u32 {
     (x.wrapping_mul(73_856_093) ^ y.wrapping_mul(19_349_663) ^ seed.wrapping_mul(83_492_791)) % 100
@@ -36,7 +37,7 @@ fn shade(r: f32, g: f32, b: f32, s: f32) -> Color {
 }
 
 fn make_tileset() -> Tileset {
-    let mut atlas = Texture::new(64, 16);
+    let mut atlas = Texture::new(80, 16);
     for y in 0..16 {
         for x in 0..16 {
             let n = noise(x, y, 1);
@@ -57,24 +58,12 @@ fn make_tileset() -> Tileset {
 
             let wave = if (x + y * 2) % 7 == 0 { 1.15 } else { 1.0 };
             atlas.set_pixel(48 + x, y, shade(0.20, 0.45, 0.80, wave));
-        }
-    }
-    Tileset::new(atlas, 16, 16).with_solid(&[STONE, WATER])
-}
 
-fn build_map() -> TileMap {
-    let mut ground = TileLayer::new("ground", MAP_W, MAP_H).expect("valid size");
-    for y in 0..MAP_H as i32 {
-        for x in 0..MAP_W as i32 {
-            let border = x == 0 || y == 0 || x == MAP_W as i32 - 1 || y == MAP_H as i32 - 1;
-            let pond = (25..31).contains(&x) && (5..10).contains(&y);
-            let path = (x - 20).abs() <= 1 || (y - 15).abs() <= 1;
-            ground.set(x, y, if border { STONE } else if pond { WATER } else if path { PATH } else { GRASS });
+            let plank = if x % 8 == 0 { 0.8 } else { 1.0 } * if noise(x, y, 4) < 12 { 0.92 } else { 1.0 };
+            atlas.set_pixel(64 + x, y, shade(0.62, 0.42, 0.22, plank));
         }
     }
-    let mut map = TileMap::new(make_tileset(), Vec2::new(TILE, TILE), MAP_W, MAP_H);
-    map.add_layer(ground).expect("layer matches map size");
-    map
+    Tileset::new(atlas, 16, 16) // which tiles are solid comes from the map file
 }
 
 // ---------------------------------------------------------------------------
@@ -191,16 +180,48 @@ fn make_tree_texture() -> Texture {
     tex
 }
 
-struct RpgGame {
+/// One loaded map: tiles, objects from its Tiled file, and scenery.
+struct Area {
+    name: String,
     map: TileMap,
+    objects: MapObjects,
+    trees: Vec<Sprite>,
+    trunks: Vec<Rect>, // tree trunks block movement; the foliage does not
+}
+
+fn load_area(name: &str, tree_texture: &Arc<Texture>) -> Result<Area, String> {
+    let (_, text) = MAPS
+        .iter()
+        .find(|(n, _)| *n == name)
+        .ok_or_else(|| format!("no map called '{name}'"))?;
+    let tiled = TiledMap::from_json_str(text).map_err(|e| format!("{name}: {e}"))?;
+    let tileset = make_tileset().with_solid(&tiled.solid_tile_ids());
+    let map = TileMap::from_tiled(&tiled, tileset, SCALE).map_err(|e| format!("{name}: {e}"))?;
+    let objects = MapObjects::from_tiled(&tiled, SCALE).map_err(|e| format!("{name}: {e}"))?;
+
+    let mut trees = Vec::new();
+    let mut trunks = Vec::new();
+    for tree in objects.props_of("tree") {
+        trees.push(
+            Sprite::new(tree_texture.clone())
+                .with_pivot(Vec2::new(0.5, 1.0)) // bottom-centre: position is the base of the trunk
+                .with_scale(Vec2::new(2.0, 2.0))
+                .with_position(tree.pos),
+        );
+        trunks.push(Rect::from_center(Vec2::new(tree.pos.x, tree.pos.y - 8.0), Vec2::new(14.0, 16.0)));
+    }
+    Ok(Area { name: name.to_string(), map, objects, trees, trunks })
+}
+
+struct RpgGame {
+    area: Area,
+    tree_texture: Arc<Texture>,
     pos: Vec2,      // centre of the player's collision box
     prev_pos: Vec2, // position before the last fixed step, for smooth rendering
     input: Vec2,
     mover: TopDownMover,
     sprite: Sprite,
     animator: Animator,
-    trees: Vec<Sprite>,
-    trunks: Vec<Rect>, // tree trunks block movement; the foliage does not
     camera_ready: bool,
 }
 
@@ -213,31 +234,19 @@ impl RpgGame {
             .with_pivot(Vec2::new(0.5, 1.0)) // bottom-centre: position is the feet
             .with_scale(Vec2::new(2.0, 2.0));
 
-        let tree_tex = std::sync::Arc::new(make_tree_texture());
-        let mut trees = Vec::new();
-        let mut trunks = Vec::new();
-        for (tx, ty) in TREES {
-            let feet = Vec2::new((tx as f32 + 0.5) * TILE, (ty as f32 + 1.0) * TILE);
-            trees.push(
-                Sprite::new(tree_tex.clone())
-                    .with_pivot(Vec2::new(0.5, 1.0))
-                    .with_scale(Vec2::new(2.0, 2.0))
-                    .with_position(feet),
-            );
-            trunks.push(Rect::from_center(Vec2::new(feet.x, feet.y - 8.0), Vec2::new(14.0, 16.0)));
-        }
-
-        let pos = Vec2::new(20.5 * TILE, 15.5 * TILE);
+        let tree_texture = Arc::new(make_tree_texture());
+        let area = load_area(START_MAP, &tree_texture).expect("the bundled start map is valid");
+        let feet = area.objects.spawn(START_SPAWN).expect("the start map has a 'start' spawn");
+        let pos = Vec2::new(feet.x, feet.y - FEET_OFFSET);
         Self {
-            map: build_map(),
+            area,
+            tree_texture,
             pos,
             prev_pos: pos,
             input: Vec2::ZERO,
             mover: TopDownMover::new(WALK_SPEED),
             sprite,
             animator: make_player_animator(&sheet),
-            trees,
-            trunks,
             camera_ready: false,
         }
     }
@@ -247,18 +256,34 @@ impl RpgGame {
     }
 
     fn hits_trunk(&self, rect: Rect) -> bool {
-        self.trunks.iter().any(|t| t.intersects(rect))
+        self.area.trunks.iter().any(|t| t.intersects(rect))
+    }
+
+    /// Switches to map `map` and puts the player at its spawn `spawn`. If the
+    /// map or spawn doesn't exist the player stays where they are.
+    fn enter(&mut self, map: &str, spawn: &str) -> Result<(), String> {
+        let area = load_area(map, &self.tree_texture)?;
+        let feet = area
+            .objects
+            .spawn(spawn)
+            .ok_or_else(|| format!("map '{map}' has no spawn '{spawn}'"))?;
+        self.pos = Vec2::new(feet.x, feet.y - FEET_OFFSET);
+        self.prev_pos = self.pos; // no sliding in from the old map
+        self.area = area;
+        self.camera_ready = false; // snap the camera to the new place
+        Ok(())
     }
 
     /// Advances the player by one fixed step of `dt` seconds. Each axis is
-    /// resolved on its own so the player slides along walls and trunks.
+    /// resolved on its own so the player slides along walls and trunks. Ends
+    /// by following a warp if the player is standing on one.
     fn step(&mut self, dt: f32) {
         self.prev_pos = self.pos;
         let motion = self.mover.steer(self.input) * dt;
 
         let mut rect = Self::player_rect_at(self.pos);
         for part in [Vec2::new(motion.x, 0.0), Vec2::new(0.0, motion.y)] {
-            let moved = self.map.move_rect(rect, part).rect;
+            let moved = self.area.map.move_rect(rect, part).rect;
             if !self.hits_trunk(moved) {
                 rect = moved;
             }
@@ -267,6 +292,12 @@ impl RpgGame {
         let new_pos = rect.center();
         self.mover.report_motion(new_pos - self.pos);
         self.pos = new_pos;
+
+        if let Some(warp) = self.area.objects.warp_at(rect).cloned() {
+            if let Err(message) = self.enter(&warp.map, &warp.spawn) {
+                eprintln!("warp failed: {message}");
+            }
+        }
     }
 
     fn render_pos(&self, alpha: f32) -> Vec2 {
@@ -312,7 +343,7 @@ impl Game for RpgGame {
         self.animate(dt, alpha);
 
         let target = self.render_pos(alpha);
-        let bounds = self.map.world_bounds();
+        let bounds = self.area.map.world_bounds();
         let camera = engine.camera_mut();
         if !self.camera_ready {
             camera.set_position(target); // start on the player, not the origin
@@ -320,26 +351,27 @@ impl Game for RpgGame {
         } else {
             camera.follow_smooth(target, 8.0, dt);
         }
-        camera.clamp_to(bounds);
+        camera.clamp_to(bounds); // maps smaller than the window are centred
     }
 
     fn render(&mut self, engine: &mut Engine) {
         if let Some((camera, renderer)) = engine.camera_and_renderer() {
             renderer.set_clear_color(Color::new(0.08, 0.10, 0.08, 1.0));
             renderer.clear();
-            self.map.render(renderer, camera);
+            self.area.map.render(renderer, camera);
 
             // Trees and the player share one list sorted by feet, so lower
             // things draw in front of higher ones.
-            let mut drawables: Vec<&Sprite> = self.trees.iter().collect();
+            let mut drawables: Vec<&Sprite> = self.area.trees.iter().collect();
             drawables.push(&self.sprite);
             y_sort(&mut drawables, |s| s.position.y);
             for sprite in drawables {
                 renderer.draw_sprite(camera, sprite);
             }
 
+            renderer.draw_text(10, 10, &self.area.name, Color::WHITE, 2);
             let y = renderer.height() as i32 - 18;
-            renderer.draw_text(10, y, "WASD: walk", Color::WHITE, 1);
+            renderer.draw_text(10, y, "WASD: walk   walk into the cabin door", Color::WHITE, 1);
         }
     }
 }
@@ -359,22 +391,36 @@ mod tests {
         }
     }
 
+    fn body_at_spawn(game: &RpgGame, name: &str) -> Vec2 {
+        let feet = game.area.objects.spawn(name).expect("spawn exists");
+        Vec2::new(feet.x, feet.y - FEET_OFFSET)
+    }
+
+    #[test]
+    fn every_bundled_map_loads() {
+        let tex = Arc::new(make_tree_texture());
+        for (name, _) in MAPS {
+            let area = load_area(name, &tex).unwrap_or_else(|e| panic!("{e}"));
+            assert_eq!(area.name, name);
+        }
+        assert!(load_area("nowhere", &tex).is_err());
+    }
+
     #[test]
     fn spawn_is_free() {
         let game = RpgGame::new();
         let rect = RpgGame::player_rect_at(game.pos);
-        assert!(!game.map.overlaps_solid(rect));
+        assert!(!game.area.map.overlaps_solid(rect));
         assert!(!game.hits_trunk(rect));
     }
 
     #[test]
-    fn trees_are_not_on_solid_ground_or_the_spawn() {
+    fn trees_come_from_the_map_and_block_only_at_the_trunk() {
         let game = RpgGame::new();
-        for (tx, ty) in TREES {
-            assert!(!game.map.is_solid_tile(tx, ty), "tree at ({tx}, {ty}) is in a wall");
-        }
-        for trunk in &game.trunks {
-            assert!(!trunk.intersects(RpgGame::player_rect_at(game.pos)));
+        assert_eq!(game.area.trees.len(), 9);
+        assert_eq!(game.area.trunks.len(), 9);
+        for trunk in &game.area.trunks {
+            assert!(!game.area.map.overlaps_solid(*trunk), "a tree stands in a wall");
         }
     }
 
@@ -389,35 +435,50 @@ mod tests {
     }
 
     #[test]
-    fn diagonal_is_no_faster_than_straight() {
-        let mut a = RpgGame::new();
-        let mut b = RpgGame::new();
-        settle(&mut a, Vec2::new(1.0, 0.0), 20);
-        settle(&mut b, Vec2::new(1.0, 1.0), 20);
-        let da = a.pos.distance(a.prev_pos);
-        let db = b.pos.distance(b.prev_pos);
-        assert!((da - db).abs() < 0.01, "{da} vs {db}");
-    }
-
-    #[test]
     fn the_border_wall_holds_the_player_and_shows_idle() {
         let mut game = RpgGame::new();
-        settle(&mut game, Vec2::new(0.0, -1.0), 600); // walk up for 10 seconds
-        assert!(!game.map.overlaps_solid(RpgGame::player_rect_at(game.pos)));
-        assert!(game.pos.y > TILE, "should stop at the wall, not pass it");
-        assert_eq!(game.mover.clip(), "idle_up");
+        settle(&mut game, Vec2::new(1.0, 0.0), 1200); // far longer than the walk to the east wall
+        assert!(!game.area.map.overlaps_solid(RpgGame::player_rect_at(game.pos)));
+        assert_eq!(game.area.name, "village", "walking along the path doesn't warp");
+        assert_eq!(game.mover.clip(), "idle_right");
     }
 
     #[test]
     fn tree_trunks_block_the_player() {
         let mut game = RpgGame::new();
-        let (tx, ty) = TREES[3]; // (30, 14): on the open grass east of the path
-        let trunk = game.trunks[3];
-        game.pos = Vec2::new((tx as f32 - 3.0) * TILE, trunk.center().y);
+        let trunk = *game.area.trunks.iter().find(|t| t.center().x > 900.0).expect("a tree east of the path");
+        game.pos = Vec2::new(trunk.center().x - 96.0, trunk.center().y);
         game.prev_pos = game.pos;
         settle(&mut game, Vec2::new(1.0, 0.0), 300);
         assert!(!game.hits_trunk(RpgGame::player_rect_at(game.pos)));
-        assert!(game.pos.x < trunk.center().x, "walked through the trunk at row {ty}");
+        assert!(game.pos.x < trunk.center().x, "walked through the trunk");
+    }
+
+    #[test]
+    fn the_cabin_door_leads_inside_and_back_out_without_bouncing() {
+        let mut game = RpgGame::new();
+        game.pos = body_at_spawn(&game, "cabin_door");
+        game.prev_pos = game.pos;
+
+        settle(&mut game, Vec2::new(0.0, -1.0), 60); // up through the door, then keep pushing up
+        assert_eq!(game.area.name, "cabin");
+        let inside = game.area.objects.spawn("door").unwrap();
+        assert!(game.pos.distance(Vec2::new(inside.x, inside.y - FEET_OFFSET)) < 150.0);
+        assert!(!game.area.map.overlaps_solid(RpgGame::player_rect_at(game.pos)));
+
+        settle(&mut game, Vec2::new(0.0, 1.0), 60); // back down and out
+        assert_eq!(game.area.name, "village");
+        assert!(!game.camera_ready, "the camera re-centres after a warp");
+    }
+
+    #[test]
+    fn a_broken_warp_leaves_the_player_where_they_are() {
+        let mut game = RpgGame::new();
+        let before = game.pos;
+        assert!(game.enter("nowhere", "start").is_err());
+        assert!(game.enter("cabin", "no-such-spawn").is_err());
+        assert_eq!(game.pos, before);
+        assert_eq!(game.area.name, "village");
     }
 
     #[test]

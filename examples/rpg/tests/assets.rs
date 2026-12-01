@@ -1,0 +1,102 @@
+//! Checks the bundled Tiled maps are consistent with each other. These only
+//! read the JSON, so they catch a bad edit in Tiled without opening a window.
+
+use engine_core::{Rect, Vec2};
+use engine_rpg::MapObjects;
+use engine_tiled::TiledMap;
+
+const SCALE: f32 = 2.0;
+const PLAYER_BOX: f32 = 20.0; // keep in step with src/main.rs
+const FEET_OFFSET: f32 = PLAYER_BOX / 2.0;
+
+const MAPS: [(&str, &str); 2] = [
+    ("village", include_str!("../assets/village.json")),
+    ("cabin", include_str!("../assets/cabin.json")),
+];
+
+fn load(name: &str) -> (TiledMap, MapObjects) {
+    let text = MAPS.iter().find(|(n, _)| *n == name).unwrap_or_else(|| panic!("no map {name}")).1;
+    let tiled = TiledMap::from_json_str(text).unwrap_or_else(|e| panic!("{name}: {e}"));
+    let objects = MapObjects::from_tiled(&tiled, SCALE).unwrap_or_else(|e| panic!("{name}: {e}"));
+    (tiled, objects)
+}
+
+fn body_rect(feet: Vec2) -> Rect {
+    Rect::from_center(Vec2::new(feet.x, feet.y - FEET_OFFSET), Vec2::new(PLAYER_BOX, PLAYER_BOX))
+}
+
+/// Whether any solid tile overlaps `rect` (world units), like the engine's own check.
+fn overlaps_solid(tiled: &TiledMap, rect: Rect) -> bool {
+    let solid = tiled.solid_tile_ids();
+    let (tw, th) = (tiled.tile_width as f32 * SCALE, tiled.tile_height as f32 * SCALE);
+    let (x0, x1) = ((rect.min.x / tw).floor() as i32, ((rect.max.x - 1e-3) / tw).floor() as i32);
+    let (y0, y1) = ((rect.min.y / th).floor() as i32, ((rect.max.y - 1e-3) / th).floor() as i32);
+    for y in y0..=y1 {
+        for x in x0..=x1 {
+            let outside = x < 0 || y < 0 || x >= tiled.width as i32 || y >= tiled.height as i32;
+            if outside {
+                return true; // the map edge is solid
+            }
+            let i = y as usize * tiled.width as usize + x as usize;
+            if tiled.tile_layers.iter().any(|l| solid.contains(&l.tiles[i])) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+#[test]
+fn solid_tiles_are_stone_and_water() {
+    for (name, _) in MAPS {
+        assert_eq!(load(name).0.solid_tile_ids(), vec![3, 4], "{name}");
+    }
+}
+
+#[test]
+fn every_warp_leads_to_a_real_map_and_spawn() {
+    for (name, _) in MAPS {
+        let (_, objects) = load(name);
+        assert!(!objects.warps.is_empty(), "{name} has no way out");
+        for warp in &objects.warps {
+            assert!(MAPS.iter().any(|(n, _)| *n == warp.map), "{name}: warp to missing map '{}'", warp.map);
+            let (_, target) = load(&warp.map);
+            assert!(target.spawn(&warp.spawn).is_some(), "{name}: '{}' has no spawn '{}'", warp.map, warp.spawn);
+        }
+    }
+}
+
+#[test]
+fn spawns_are_on_open_ground_and_clear_of_every_warp() {
+    // Arriving on a warp would send the player straight back.
+    for (name, _) in MAPS {
+        let (tiled, objects) = load(name);
+        assert!(!objects.spawns.is_empty(), "{name} has no spawns");
+        for spawn in &objects.spawns {
+            let body = body_rect(spawn.pos);
+            assert!(!overlaps_solid(&tiled, body), "{name}: spawn '{}' is inside a wall", spawn.name);
+            assert!(objects.warp_at(body).is_none(), "{name}: spawn '{}' is on a warp", spawn.name);
+        }
+    }
+}
+
+#[test]
+fn warps_sit_on_walkable_tiles() {
+    for (name, _) in MAPS {
+        let (tiled, objects) = load(name);
+        for warp in &objects.warps {
+            let probe = Rect::from_center(warp.rect.center(), Vec2::new(4.0, 4.0));
+            assert!(!overlaps_solid(&tiled, probe), "{name}: a warp to '{}' is inside a wall", warp.map);
+        }
+    }
+}
+
+#[test]
+fn trees_stand_on_open_ground() {
+    let (tiled, objects) = load("village");
+    assert_eq!(objects.props_of("tree").count(), 9);
+    for tree in objects.props_of("tree") {
+        let probe = Rect::from_center(Vec2::new(tree.pos.x, tree.pos.y - 8.0), Vec2::new(14.0, 16.0));
+        assert!(!overlaps_solid(&tiled, probe), "a tree at {:?} is in a wall", tree.pos);
+    }
+}
