@@ -155,6 +155,12 @@ impl Creature {
         Some(Stats::new(hp + self.bond / 5, attack + self.bond / 20, defense + self.bond / 40, speed))
     }
 
+    /// Its special move as a companion: stronger, and ready sooner, the
+    /// fonder it is (see [`Ability::at_bond`]). `None` if its species has none.
+    pub fn battle_ability(&self, def: &SpeciesDef) -> Option<Ability> {
+        def.ability.as_ref().map(|a| a.at_bond(self.bond))
+    }
+
     /// How many goods it makes in a day, by how fond it is of you.
     pub fn daily_yield(&self) -> u32 {
         1 + (self.bond >= 40) as u32 + (self.bond >= 80) as u32
@@ -255,6 +261,12 @@ impl Ranch {
         let c = self.creatures.get(self.companion?)?;
         let def = db.get(&c.species)?;
         Some((def, c.battle_stats(def)?))
+    }
+
+    /// The companion's special move at its current affection, if it has one.
+    pub fn companion_ability(&self, db: &SpeciesDb) -> Option<Ability> {
+        let c = self.creatures.get(self.companion?)?;
+        c.battle_ability(db.get(&c.species)?)
     }
 
     /// The companion helped win a fight: it grows fonder. Returns whether it did.
@@ -379,6 +391,7 @@ impl Ranch {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::combat::AbilityKind;
     use crate::inventory::ItemDef;
 
     fn items() -> ItemDb {
@@ -632,5 +645,31 @@ mod tests {
         let mut plain = SaveData::new();
         ranch.save_into(&mut plain).unwrap();
         assert_eq!(Ranch::load_from(&plain, &db, 2).unwrap().companion(), None);
+    }
+
+    #[test]
+    fn a_companions_special_move_follows_its_affection() {
+        let items = items();
+        let db = SpeciesDb::new(
+            &items,
+            vec![
+                SpeciesDef::new("slime", "Slime", 0.7, "apple", "jelly")
+                    .with_fighter(14, 4, 0, 3)
+                    .with_ability(Ability::new("Soothe", AbilityKind::Heal { amount: 10 }, 3).unwrap()),
+                SpeciesDef::new("pup", "Pup", 0.7, "apple", "jelly").with_fighter(10, 3, 0, 5),
+            ],
+        )
+        .unwrap();
+        let mut ranch = Ranch::new(4);
+        ranch.add(&db, "slime").unwrap();
+        ranch.add(&db, "pup").unwrap();
+        assert_eq!(ranch.companion_ability(&db), None, "no companion yet");
+        ranch.set_companion(&db, Some(0)).unwrap();
+        assert_eq!(ranch.companion_ability(&db).unwrap().kind, AbilityKind::Heal { amount: 10 });
+        ranch.creatures[0].bond = MAX_BOND;
+        let strong = ranch.companion_ability(&db).unwrap();
+        assert_eq!((strong.kind, strong.cooldown), (AbilityKind::Heal { amount: 15 }, 2));
+        ranch.set_companion(&db, Some(1)).unwrap();
+        assert_eq!(ranch.companion_ability(&db), None, "a species without a move has none");
     }
 }

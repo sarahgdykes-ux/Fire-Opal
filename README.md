@@ -256,6 +256,8 @@ A species can have a special move its companion uses in battle instead of a plai
 - `sweep` hits every living enemy for `percent`% of the companion's attack.
 - `cooldown` is how many of the companion's turns must pass between uses (1 means every turn). Moves are ready at the start of each battle.
 
+Affection makes a move better: its power (`amount` or `percent`) grows by up to 50% at full affection (half a percent per point), and from 60 affection it is ready one turn sooner (never faster than every turn). `Ability::at_bond(bond)` gives the move as it is at that affection and `ranch.companion_ability(&species)` the current companion's; the ranch screen shows each creature's move at its current strength.
+
 The slime heals, the bat and fox strike, and the shroomling sweeps. In code: `Ability::new(name, AbilityKind::Heal { amount: 10 }, 3)?`, `SpeciesDef::with_ability(..)`, `Battle::with_ability(..)`. An ability needs a species that can fight.
 
 In `examples/rpg` open the ranch (face the barn, **E**) and press **C** on a slime or bat to make it your companion (marked `*`); **C** again sends it home. It trails behind you in the world, joins every battle, and grows fonder when it is still standing at the end of a win. The companion is saved with the ranch.
