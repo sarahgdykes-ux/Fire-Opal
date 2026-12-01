@@ -309,6 +309,11 @@
        "name": "qty",
        "type": "int",
        "value": 1
+      },
+      {
+       "name": "forage",
+       "type": "bool",
+       "value": true
       }
      ]
     },
@@ -334,6 +339,11 @@
        "name": "qty",
        "type": "int",
        "value": 1
+      },
+      {
+       "name": "forage",
+       "type": "bool",
+       "value": true
       }
      ]
     },
@@ -359,6 +369,11 @@
        "name": "qty",
        "type": "int",
        "value": 2
+      },
+      {
+       "name": "forage",
+       "type": "bool",
+       "value": true
       }
      ]
     },

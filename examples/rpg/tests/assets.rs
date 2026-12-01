@@ -248,3 +248,18 @@ fn the_cabin_has_a_bed_on_the_floor_clear_of_the_door_and_people() {
         assert!(!bed.intersects(warp.rect));
     }
 }
+
+#[test]
+fn forage_marks_are_booleans_on_pickups() {
+    let (_, objects) = load("village");
+    let foraged: Vec<_> = objects.props_of("pickup").filter(|p| p.properties.get_bool("forage") == Some(true)).collect();
+    assert_eq!(foraged.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["apple1", "apple2", "apple3"]);
+    for (name, _) in MAPS {
+        let (_, objects) = load(name);
+        for p in objects.props_of("pickup") {
+            if p.properties.get("forage").is_some() {
+                assert!(p.properties.get_bool("forage").is_some(), "{name}: '{}' has a 'forage' that is not true/false", p.name);
+            }
+        }
+    }
+}
