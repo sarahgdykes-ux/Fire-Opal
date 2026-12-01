@@ -1,0 +1,388 @@
+//! Reads the game's content (items, crops, species and shops) from JSON
+//! text, so designers can change it without touching Rust.
+//!
+//! The readers are strict: a misspelt field, a wrong type or an unknown item
+//! is an error that names the place ("items.json, item 3 'apple': ...")
+//! rather than being quietly ignored. Optional fields have defaults.
+//!
+//! ```json
+//! { "items": [ { "id": "apple", "name": "Apple", "description": "Crisp.",
+//!                "max_stack": 9, "icon": 0, "heal": 5, "value": 4 } ] }
+//! { "crops": [ { "id": "turnip", "name": "Turnip", "seed": "turnip_seed",
+//!                "harvest": "turnip", "days": 4, "seasons": ["spring"],
+//!                "harvest_qty": 1, "regrow": 3 } ] }
+//! { "species": [ { "id": "slime", "name": "Slime", "tameness": 0.7,
+//!                  "favorite": "apple", "product": "slime_jelly",
+//!                  "fighter": { "hp": 14, "attack": 4, "defense": 0, "speed": 3 } } ] }
+//! { "shops": [ { "id": "general", "name": "General Store",
+//!                "listings": [ { "item": "potion", "price": 40, "seasons": ["spring"] } ] } ] }
+//! ```
+
+use std::fmt;
+
+use engine_tiled::json::{self, Value};
+
+use crate::calendar::Season;
+use crate::farm::{CropDb, CropDef};
+use crate::inventory::{ItemDb, ItemDef};
+use crate::shop::{Listing, Shop};
+use crate::creature::{SpeciesDb, SpeciesDef};
+
+/// A content file could not be read; the message says where and why.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ContentError(pub String);
+
+impl fmt::Display for ContentError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for ContentError {}
+
+type Result<T> = std::result::Result<T, ContentError>;
+
+fn fail<T>(message: String) -> Result<T> {
+    Err(ContentError(message))
+}
+
+/// A JSON object being read: it knows where it is (for error messages) and
+/// refuses fields it doesn't know about.
+struct Obj<'a> {
+    value: &'a Value,
+    place: String,
+}
+
+impl<'a> Obj<'a> {
+    fn new(value: &'a Value, place: String, allowed: &[&str]) -> Result<Obj<'a>> {
+        let Value::Object(pairs) = value else {
+            return fail(format!("{place}: expected an object"));
+        };
+        for (key, _) in pairs {
+            if !allowed.contains(&key.as_str()) {
+                return fail(format!("{place}: unknown field '{key}' (allowed: {})", allowed.join(", ")));
+            }
+        }
+        Ok(Obj { value, place })
+    }
+
+    fn str(&self, key: &str) -> Result<String> {
+        match self.value.get(key) {
+            Some(Value::String(s)) => Ok(s.clone()),
+            Some(_) => fail(format!("{}: '{key}' must be text", self.place)),
+            None => fail(format!("{}: missing '{key}'", self.place)),
+        }
+    }
+
+    fn u32(&self, key: &str, default: Option<u32>) -> Result<u32> {
+        match self.value.get(key) {
+            Some(v) => v.as_u32().ok_or_else(|| ContentError(format!("{}: '{key}' must be a whole number, 0 or more", self.place))),
+            None => default.ok_or_else(|| ContentError(format!("{}: missing '{key}'", self.place))),
+        }
+    }
+
+    fn opt_u32(&self, key: &str) -> Result<Option<u32>> {
+        match self.value.get(key) {
+            Some(_) => self.u32(key, None).map(Some),
+            None => Ok(None),
+        }
+    }
+
+    fn f32(&self, key: &str) -> Result<f32> {
+        match self.value.get(key) {
+            Some(v) => v.as_f64().map(|n| n as f32).ok_or_else(|| ContentError(format!("{}: '{key}' must be a number", self.place))),
+            None => fail(format!("{}: missing '{key}'", self.place)),
+        }
+    }
+
+    fn array(&self, key: &str) -> Result<&'a [Value]> {
+        match self.value.get(key) {
+            Some(v) => v.as_array().ok_or_else(|| ContentError(format!("{}: '{key}' must be a list", self.place))),
+            None => fail(format!("{}: missing '{key}'", self.place)),
+        }
+    }
+
+    fn seasons(&self, key: &str) -> Result<Option<Vec<Season>>> {
+        let Some(v) = self.value.get(key) else { return Ok(None) };
+        let list = v.as_array().ok_or_else(|| ContentError(format!("{}: '{key}' must be a list of seasons", self.place)))?;
+        let mut seasons = Vec::new();
+        for entry in list {
+            let name = entry.as_str().ok_or_else(|| ContentError(format!("{}: '{key}' must hold season names", self.place)))?;
+            let season = Season::from_name(name).ok_or_else(|| ContentError(format!("{}: '{name}' is not a season (spring, summer, autumn, winter)", self.place)))?;
+            if seasons.contains(&season) {
+                return fail(format!("{}: season '{name}' is listed twice", self.place));
+            }
+            seasons.push(season);
+        }
+        Ok(Some(seasons))
+    }
+}
+
+/// Parses `text` and returns the list stored under `key`.
+fn root_list<'a>(file: &str, root: &'a Value, key: &str) -> Result<&'a [Value]> {
+    let Value::Object(pairs) = root else {
+        return fail(format!("{file}: expected an object with a '{key}' list"));
+    };
+    if let Some((other, _)) = pairs.iter().find(|(k, _)| k != key) {
+        return fail(format!("{file}: unknown field '{other}' (the only field is '{key}')"));
+    }
+    root.get(key)
+        .and_then(Value::as_array)
+        .ok_or_else(|| ContentError(format!("{file}: missing a '{key}' list")))
+}
+
+fn parse_json(file: &str, text: &str) -> Result<Value> {
+    json::parse(text).map_err(|e| ContentError(format!("{file}: {e}")))
+}
+
+/// Items: `{ "items": [ {id, name, description?, max_stack?, icon?, heal?, value?} ] }`.
+pub fn parse_items(text: &str) -> Result<ItemDb> {
+    let file = "items.json";
+    let root = parse_json(file, text)?;
+    let mut items = Vec::new();
+    for (i, v) in root_list(file, &root, "items")?.iter().enumerate() {
+        let place = format!("{file}, item {}", i + 1);
+        let o = Obj::new(v, place.clone(), &["id", "name", "description", "max_stack", "icon", "heal", "value"])?;
+        let id = o.str("id")?;
+        let o = Obj { value: o.value, place: format!("{place} '{id}'") };
+        let description = if v.get("description").is_some() { o.str("description")? } else { String::new() };
+        items.push(ItemDef {
+            id,
+            name: o.str("name")?,
+            description,
+            max_stack: o.u32("max_stack", Some(99))?,
+            icon: o.u32("icon", Some(0))?,
+            heal: o.u32("heal", Some(0))?,
+            value: o.u32("value", Some(0))?,
+        });
+    }
+    ItemDb::new(items).map_err(|e| ContentError(format!("{file}: {e}")))
+}
+
+/// Crops: `{ "crops": [ {id, name, seed, harvest, days, seasons, harvest_qty?, regrow?} ] }`.
+pub fn parse_crops(text: &str) -> Result<CropDb> {
+    let file = "crops.json";
+    let root = parse_json(file, text)?;
+    let mut crops = Vec::new();
+    for (i, v) in root_list(file, &root, "crops")?.iter().enumerate() {
+        let place = format!("{file}, crop {}", i + 1);
+        let o = Obj::new(v, place.clone(), &["id", "name", "seed", "harvest", "days", "seasons", "harvest_qty", "regrow"])?;
+        let id = o.str("id")?;
+        let o = Obj { value: o.value, place: format!("{place} '{id}'") };
+        let seasons = o.seasons("seasons")?.ok_or_else(|| ContentError(format!("{}: missing 'seasons'", o.place)))?;
+        let mut crop = CropDef::new(&id, &o.str("name")?, &o.str("seed")?, &o.str("harvest")?, o.u32("days", None)?, &seasons);
+        if let Some(qty) = o.opt_u32("harvest_qty")? {
+            crop = crop.with_harvest_qty(qty);
+        }
+        if let Some(days) = o.opt_u32("regrow")? {
+            crop = crop.with_regrow(days);
+        }
+        crops.push(crop);
+    }
+    CropDb::new(crops).map_err(|e| ContentError(format!("{file}: {e}")))
+}
+
+/// Species: `{ "species": [ {id, name, tameness, favorite, product, fighter?} ] }`.
+/// Foods and goods are checked against `items`.
+pub fn parse_species(text: &str, items: &ItemDb) -> Result<SpeciesDb> {
+    let file = "species.json";
+    let root = parse_json(file, text)?;
+    let mut species = Vec::new();
+    for (i, v) in root_list(file, &root, "species")?.iter().enumerate() {
+        let place = format!("{file}, species {}", i + 1);
+        let o = Obj::new(v, place.clone(), &["id", "name", "tameness", "favorite", "product", "fighter"])?;
+        let id = o.str("id")?;
+        let o = Obj { value: o.value, place: format!("{place} '{id}'") };
+        let mut def = SpeciesDef::new(&id, &o.str("name")?, o.f32("tameness")?, &o.str("favorite")?, &o.str("product")?);
+        if let Some(f) = v.get("fighter") {
+            let fo = Obj::new(f, format!("{}, fighter", o.place), &["hp", "attack", "defense", "speed"])?;
+            let hp = fo.u32("hp", None)?;
+            if hp == 0 {
+                return fail(format!("{}: 'hp' must be at least 1", fo.place));
+            }
+            def = def.with_fighter(hp, fo.u32("attack", None)?, fo.u32("defense", None)?, fo.u32("speed", None)?);
+        }
+        species.push(def);
+    }
+    SpeciesDb::new(items, species).map_err(|e| ContentError(format!("{file}: {e}")))
+}
+
+/// Every shop in the game, by id.
+#[derive(Debug, Clone)]
+pub struct ShopDb {
+    shops: Vec<(String, Shop)>,
+}
+
+impl ShopDb {
+    pub fn get(&self, id: &str) -> Option<&Shop> {
+        self.shops.iter().find(|(i, _)| i == id).map(|(_, s)| s)
+    }
+
+    pub fn ids(&self) -> impl Iterator<Item = &str> {
+        self.shops.iter().map(|(i, _)| i.as_str())
+    }
+}
+
+/// Shops: `{ "shops": [ {id, name, listings: [ {item, price, seasons?} ]} ] }`.
+/// Listed items are checked against `items`.
+pub fn parse_shops(text: &str, items: &ItemDb) -> Result<ShopDb> {
+    let file = "shops.json";
+    let root = parse_json(file, text)?;
+    let mut shops: Vec<(String, Shop)> = Vec::new();
+    for (i, v) in root_list(file, &root, "shops")?.iter().enumerate() {
+        let place = format!("{file}, shop {}", i + 1);
+        let o = Obj::new(v, place.clone(), &["id", "name", "listings"])?;
+        let id = o.str("id")?;
+        let o = Obj { value: o.value, place: format!("{place} '{id}'") };
+        if shops.iter().any(|(other, _)| *other == id) {
+            return fail(format!("{}: two shops are called '{id}'", o.place));
+        }
+        let mut listings = Vec::new();
+        for (j, l) in o.array("listings")?.iter().enumerate() {
+            let lo = Obj::new(l, format!("{}, listing {}", o.place, j + 1), &["item", "price", "seasons"])?;
+            let mut listing = Listing::new(&lo.str("item")?, lo.u32("price", None)?);
+            if let Some(seasons) = lo.seasons("seasons")? {
+                listing = listing.in_seasons(&seasons);
+            }
+            listings.push(listing);
+        }
+        let shop = Shop::new(items, &o.str("name")?, listings).map_err(|e| ContentError(format!("{}: {e}", o.place)))?;
+        shops.push((id, shop));
+    }
+    Ok(ShopDb { shops })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const ITEMS: &str = r#"{"items":[
+        {"id":"apple","name":"Apple","description":"Crisp.","max_stack":9,"icon":2,"heal":5,"value":4},
+        {"id":"seed","name":"Seed"},
+        {"id":"jelly","name":"Jelly","value":25}
+    ]}"#;
+
+    fn items() -> ItemDb {
+        parse_items(ITEMS).unwrap()
+    }
+
+    fn err(r: Result<impl std::fmt::Debug>) -> String {
+        r.unwrap_err().0
+    }
+
+    #[test]
+    fn items_are_read_with_defaults() {
+        let db = items();
+        let apple = db.get("apple").unwrap();
+        assert_eq!((apple.max_stack, apple.icon, apple.heal, apple.value), (9, 2, 5, 4));
+        assert_eq!(apple.description, "Crisp.");
+        let seed = db.get("seed").unwrap();
+        assert_eq!((seed.max_stack, seed.icon, seed.heal, seed.value, seed.description.as_str()), (99, 0, 0, 0, ""));
+    }
+
+    #[test]
+    fn item_mistakes_are_reported_with_their_place() {
+        let bad = |body: &str| err(parse_items(&format!(r#"{{"items":[{body}]}}"#)));
+        assert!(bad(r#"{"id":"a"}"#).contains("item 1 'a': missing 'name'"));
+        assert!(bad(r#"{"id":"a","name":"A","helth":3}"#).contains("unknown field 'helth'"));
+        assert!(bad(r#"{"id":"a","name":"A","heal":-3}"#).contains("'heal' must be a whole number"));
+        assert!(bad(r#"{"id":"a","name":"A","heal":1.5}"#).contains("'heal' must be a whole number"));
+        assert!(bad(r#"{"id":"a","name":3}"#).contains("'name' must be text"));
+        assert!(bad(r#"{"id":"A B","name":"x"}"#).contains("lowercase"));
+        assert!(bad(r#"{"id":"a","name":"A"},{"id":"a","name":"B"}"#).contains("two items are called 'a'"));
+        assert!(bad(r#"{"id":"a","name":"A","max_stack":0}"#).contains("at least 1"));
+        assert!(bad("5").contains("expected an object"));
+        assert!(bad(r#"{"name":"A"}"#).contains("missing 'id'"));
+    }
+
+    #[test]
+    fn the_file_shape_is_checked() {
+        assert!(err(parse_items("{")).starts_with("items.json: invalid JSON"));
+        assert!(err(parse_items("[]")).contains("expected an object"));
+        assert!(err(parse_items(r#"{"itmes":[]}"#)).contains("unknown field 'itmes'"));
+        assert!(err(parse_items(r#"{"items":5}"#)).contains("missing a 'items' list"));
+        assert_eq!(parse_items(r#"{"items":[]}"#).unwrap().iter().count(), 0);
+    }
+
+    #[test]
+    fn crops_are_read() {
+        let db = parse_crops(
+            r#"{"crops":[
+            {"id":"turnip","name":"Turnip","seed":"turnip_seed","harvest":"turnip","days":4,"seasons":["spring"]},
+            {"id":"tomato","name":"Tomato","seed":"tomato_seed","harvest":"tomato","days":6,"seasons":["Summer","autumn"],"harvest_qty":2,"regrow":3}
+        ]}"#,
+        )
+        .unwrap();
+        let turnip = db.get("turnip").unwrap();
+        assert_eq!((turnip.days_to_grow, turnip.harvest_qty, turnip.regrow_days), (4, 1, None));
+        let tomato = db.get("tomato").unwrap();
+        assert_eq!((tomato.harvest_qty, tomato.regrow_days, tomato.seasons.len()), (2, Some(3), 2));
+        assert_eq!(db.for_seed("tomato_seed").unwrap().id, "tomato");
+    }
+
+    #[test]
+    fn crop_mistakes_are_reported() {
+        let bad = |body: &str| err(parse_crops(&format!(r#"{{"crops":[{body}]}}"#)));
+        let base = r#""id":"c","name":"C","seed":"s","harvest":"h","days":3"#;
+        assert!(bad(&format!("{{{base}}}")).contains("missing 'seasons'"));
+        assert!(bad(&format!(r#"{{{base},"seasons":["fall"]}}"#)).contains("'fall' is not a season"));
+        assert!(bad(&format!(r#"{{{base},"seasons":["spring","Spring"]}}"#)).contains("listed twice"));
+        assert!(bad(&format!(r#"{{{base},"seasons":"spring"}}"#)).contains("must be a list of seasons"));
+        assert!(bad(&format!(r#"{{{base},"seasons":[]}}"#)).contains("crops.json"), "an empty season list is refused by the crop rules");
+        assert!(bad(r#"{"id":"c","name":"C","seed":"s","harvest":"h","days":"3","seasons":["spring"]}"#).contains("'days' must be a whole number"));
+        assert!(bad(&format!(r#"{{{base},"seasons":["spring"],"regrow":9}}"#)).contains("crops.json"), "slower regrow than growth is refused");
+    }
+
+    const SPECIES: &str = r#"{"species":[
+        {"id":"slime","name":"Slime","tameness":0.7,"favorite":"apple","product":"jelly",
+         "fighter":{"hp":14,"attack":4,"defense":0,"speed":3}},
+        {"id":"rock","name":"Rock","tameness":0.2,"favorite":"apple","product":"jelly"}
+    ]}"#;
+
+    #[test]
+    fn species_are_read_and_checked_against_the_items() {
+        let items = items();
+        let db = parse_species(SPECIES, &items).unwrap();
+        assert_eq!(db.get("slime").unwrap().fighter, Some((14, 4, 0, 3)));
+        assert_eq!(db.get("rock").unwrap().fighter, None);
+        assert!((db.get("slime").unwrap().tameness - 0.7).abs() < 1e-6);
+        assert!(err(parse_species(&SPECIES.replace("jelly\",\n", "gold\",\n"), &items)).contains("unknown item 'gold'"));
+        assert!(err(parse_species(&SPECIES.replace("0.7", "1.7"), &items)).contains("tameness"));
+        assert!(err(parse_species(&SPECIES.replace("\"hp\":14", "\"hp\":0"), &items)).contains("'hp' must be at least 1"));
+        assert!(err(parse_species(&SPECIES.replace("\"speed\":3", "\"spede\":3"), &items)).contains("unknown field 'spede'"));
+        assert!(err(parse_species(&SPECIES.replace("\"tameness\":0.7,", ""), &items)).contains("missing 'tameness'"));
+        assert!(err(parse_species(&SPECIES.replace("0.7", "\"high\""), &items)).contains("'tameness' must be a number"));
+    }
+
+    const SHOPS: &str = r#"{"shops":[
+        {"id":"general","name":"General Store","listings":[
+            {"item":"seed","price":20,"seasons":["spring"]},
+            {"item":"apple","price":8}
+        ]},
+        {"id":"empty","name":"Empty","listings":[]}
+    ]}"#;
+
+    #[test]
+    fn shops_are_read_by_id() {
+        let items = items();
+        let db = parse_shops(SHOPS, &items).unwrap();
+        assert_eq!(db.ids().collect::<Vec<_>>(), ["general", "empty"]);
+        let general = db.get("general").unwrap();
+        assert_eq!(general.name, "General Store");
+        assert_eq!(general.stock(Season::Spring).len(), 2);
+        assert_eq!(general.stock(Season::Winter).len(), 1);
+        assert!(db.get("nowhere").is_none());
+    }
+
+    #[test]
+    fn shop_mistakes_are_reported() {
+        let items = items();
+        assert!(err(parse_shops(&SHOPS.replace("\"apple\"", "\"sword\""), &items)).contains("unknown item 'sword'"));
+        assert!(err(parse_shops(&SHOPS.replace("\"price\":8", "\"price\":0"), &items)).contains("for nothing"));
+        assert!(err(parse_shops(&SHOPS.replace("\"id\":\"empty\"", "\"id\":\"general\""), &items)).contains("two shops are called 'general'"));
+        assert!(err(parse_shops(&SHOPS.replace("\"price\":8", "\"cost\":8"), &items)).contains("unknown field 'cost'"));
+        assert!(err(parse_shops(&SHOPS.replace("\"price\":8", "\"prise\":1"), &items)).contains("unknown field"));
+        assert!(err(parse_shops(&SHOPS.replace("[\"spring\"]", "[\"monsoon\"]"), &items)).contains("not a season"));
+        assert!(err(parse_shops(&SHOPS.replace(",\"listings\":[]", ""), &items)).contains("missing 'listings'"));
+    }
+}

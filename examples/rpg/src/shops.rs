@@ -1,36 +1,27 @@
-//! The game's shops. Change the prices here; what shops *pay* is each item's
-//! `value` in `items.rs`.
+//! The game's shops, read from `assets/data/shops.json`. Change the prices
+//! there; what shops *pay* is each item's `value` in `items.json`.
 
-use engine_rpg::{ItemDb, Listing, Season, Shop};
+use engine_rpg::{ItemDb, Shop, ShopDb};
+
+fn shop_db(db: &ItemDb) -> ShopDb {
+    engine_rpg::parse_shops(include_str!("../assets/data/shops.json"), db).unwrap_or_else(|e| panic!("{e}"))
+}
 
 /// Looks a shop up by the id used in the map's `shop` property.
 pub fn shop(db: &ItemDb, id: &str) -> Option<Shop> {
-    match id {
-        "general" => Some(general_store(db)),
-        _ => None,
-    }
+    shop_db(db).get(id).cloned()
 }
 
-/// Seeds for the season, plus a few supplies.
+/// The general store (seeds for the season plus a few supplies).
+#[cfg(test)]
 pub fn general_store(db: &ItemDb) -> Shop {
-    Shop::new(
-        db,
-        "General Store",
-        vec![
-            Listing::new("turnip_seed", 20).in_seasons(&[Season::Spring]),
-            Listing::new("tomato_seed", 30).in_seasons(&[Season::Summer]),
-            Listing::new("pumpkin_seed", 60).in_seasons(&[Season::Autumn]),
-            Listing::new("potion", 40),
-            Listing::new("apple", 8),
-            Listing::new("treat", 15),
-        ],
-    )
-    .expect("the general store's listings are valid")
+    shop(db, "general").expect("shops.json has a 'general' shop")
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use engine_rpg::Season;
     use crate::items::item_db;
 
     #[test]

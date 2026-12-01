@@ -1,0 +1,7 @@
+{
+  "crops": [
+    {"id": "turnip", "name": "Turnip", "seed": "turnip_seed", "harvest": "turnip", "days": 4, "seasons": ["spring"]},
+    {"id": "tomato", "name": "Tomato", "seed": "tomato_seed", "harvest": "tomato", "days": 6, "seasons": ["summer"], "regrow": 3},
+    {"id": "pumpkin", "name": "Pumpkin", "seed": "pumpkin_seed", "harvest": "pumpkin", "days": 8, "seasons": ["autumn"]}
+  ]
+}

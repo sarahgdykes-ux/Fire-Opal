@@ -2,7 +2,7 @@
 
 use engine_core::{Color, Rect, Vec2};
 use engine_graphics::{Camera, Renderer};
-use engine_rpg::{CropDb, CropDef, Plot, Season};
+use engine_rpg::{CropDb, Plot};
 
 /// What the player is holding. Keys 1 to 4 pick one; F uses it on the tile in front.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -24,13 +24,9 @@ impl Tool {
     }
 }
 
+/// The crops, read from `assets/data/crops.json`.
 pub fn crop_db() -> CropDb {
-    CropDb::new(vec![
-        CropDef::new("turnip", "Turnip", "turnip_seed", "turnip", 4, &[Season::Spring]),
-        CropDef::new("tomato", "Tomato", "tomato_seed", "tomato", 6, &[Season::Summer]).with_regrow(3),
-        CropDef::new("pumpkin", "Pumpkin", "pumpkin_seed", "pumpkin", 8, &[Season::Autumn]),
-    ])
-    .expect("the crop definitions are valid")
+    engine_rpg::parse_crops(include_str!("../assets/data/crops.json")).unwrap_or_else(|e| panic!("{e}"))
 }
 
 /// The colour of a ripe crop in the field.
@@ -98,6 +94,7 @@ pub fn draw_barn(renderer: &mut Renderer, camera: &Camera, rect: Rect) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use engine_rpg::Season;
 
     #[test]
     fn every_crop_has_a_colour_and_a_seed_and_harvest_item_in_the_item_list() {

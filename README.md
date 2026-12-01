@@ -202,7 +202,7 @@ wallet.save_into(&mut save)?;                                             // key
 
 Buying and selling are all-or-nothing: not enough gold, a full bag, a full purse or too few items refuse the whole trade and change nothing, with a message saying why. A purse holds up to 9,999,999 gold.
 
-In `examples/rpg` a Merchant stands near the start (an NPC with a `shop` property naming a shop in `examples/rpg/src/shops.rs`); talk to him and the shop opens after his greeting. Buy and Sell tabs: **E** trades one, **F** buys as many as you can afford and carry or sells the whole stack, **A/D** switch tabs, **Esc** leaves. Time and walking pause while shopping. Prices live in `shops.rs`, sale values in `items.rs`. New games start with 100 gold; older saves without a purse load with 100 too.
+In `examples/rpg` a Merchant stands near the start (an NPC with a `shop` property naming a shop in `examples/rpg/assets/data/shops.json`); talk to him and the shop opens after his greeting. Buy and Sell tabs: **E** trades one, **F** buys as many as you can afford and carry or sells the whole stack, **A/D** switch tabs, **Esc** leaves. Time and walking pause while shopping. Prices live in `shops.json`, sale values in `items.json`. New games start with 100 gold; older saves without a purse load with 100 too.
 
 ### Taming and the ranch
 
@@ -222,7 +222,7 @@ ranch.save_into(&mut save)?;                                          // keys: r
 
 A tamed enemy leaves the battle unhurt and gives no XP; a failed try wastes the turn. Affection runs 0 to 100 and decides how many goods a creature makes each day (1, then 2 from 40, then 3 from 80). Nothing runs away or dies when neglected: hungry creatures only lose a little affection and make nothing.
 
-In `examples/rpg` the battle menu has **Tame**: it uses up a Treat (15g at the General Store), shows your odds for each target, and is refused if you have no Treats or the ranch is full (4 creatures). Tamed slimes and bats go to the ranch, which you visit by facing the red barn in the village and pressing **E**: **E** feeds the selected creature, **F** collects goods, **R** (twice) lets one go. Species are in `examples/rpg/src/creatures.rs` and how tame each enemy is is set in `enemies.rs`. Saves without a ranch load with an empty one.
+In `examples/rpg` the battle menu has **Tame**: it uses up a Treat (15g at the General Store), shows your odds for each target, and is refused if you have no Treats or the ranch is full (4 creatures). Tamed slimes and bats go to the ranch, which you visit by facing the red barn in the village and pressing **E**: **E** feeds the selected creature, **F** collects goods, **R** (twice) lets one go. Species are in `examples/rpg/assets/data/species.json`; how tame each enemy is in battle is still set in `enemies.rs` and must match the species' `tameness` (a test checks). Saves without a ranch load with an empty one.
 
 ### Companions
 
@@ -238,6 +238,17 @@ ranch.companion_won();                                      // after a win toget
 A companion attacks a random enemy every round on its own, and enemies go for it about a third of the time. If it falls it simply rests for the rest of that fight; nothing is lost, and it is back at full health next time. Affection makes it tougher: every 5 points adds 1 HP, every 20 adds 1 attack and every 40 adds 1 defense. Only the hero falling is a defeat, and a fight with no companion plays exactly as before.
 
 In `examples/rpg` open the ranch (face the barn, **E**) and press **C** on a slime or bat to make it your companion (marked `*`); **C** again sends it home. It trails behind you in the world, joins every battle, and grows fonder when it is still standing at the end of a win. The companion is saved with the ranch.
+
+### Data-driven content
+
+Items, crops, species and shops are plain JSON files in `examples/rpg/assets/data/` (`items.json`, `crops.json`, `species.json`, `shops.json`), read by `engine_rpg::{parse_items, parse_crops, parse_species, parse_shops}`. Add an item, change a price or add a shop without touching Rust:
+
+```json
+{ "items": [ { "id": "apple", "name": "Apple", "description": "A crisp red apple.",
+               "max_stack": 9, "icon": 0, "heal": 5, "value": 4 } ] }
+```
+
+The readers are strict: an unknown field (a typo like `helth`), a wrong type, a bad season name, a duplicate id or an unknown item reference stops the game at start-up with a message naming the file and entry, such as `items.json, item 3 'apple': unknown field 'helth'`. Optional fields (`description`, `max_stack` = 99, `icon`, `heal`, `value`, a crop's `harvest_qty` and `regrow`, a species' `fighter`, a listing's `seasons`) have defaults. Item pictures are still drawn in code; an item's `icon` is its number in that sheet. Enemies, skills and their art are still defined in code.
 
 ### UI
 - UI elements: Panels, Buttons, Labels (with rendered text, `text_scale`, centered button text)
