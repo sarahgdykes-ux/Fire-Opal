@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use engine::{
-    AnimationPlayMode, Animator, Engine, Game, InputAction, Sound, SoundSettings, Sprite, SpriteSheet, Texture,
+    AnimationPlayMode, Animator, Engine, Game, InputAction, Sound, SoundHandle, SoundSettings, Sprite, SpriteSheet, Texture,
     TileMap, Tileset,
 };
 use engine_core::{Color, Rect, Vec2};
@@ -30,6 +30,7 @@ mod creatures;
 mod enemies;
 mod farming;
 mod items;
+mod music;
 mod progression;
 mod ranch_screen;
 mod shop_screen;
@@ -40,6 +41,7 @@ use battle::{BattleScreen, Finish, Keys};
 use enemies::EnemyKind;
 use farming::Tool;
 use ranch_screen::RanchScreen;
+use music::Track;
 use sfx::Sfx;
 use shop_screen::ShopScreen;
 
@@ -47,6 +49,8 @@ use shop_screen::ShopScreen;
 /// Gold in the purse at the start of a new game.
 /// How loud the sound effects are (0 to 1).
 const SFX_VOLUME: f32 = 0.5;
+/// Background music is quieter than the effects.
+const MUSIC_VOLUME: f32 = 0.25;
 const START_GOLD: u32 = 100;
 /// How many fixed steps behind the hero a companion trails, and how close it may stand.
 const FOLLOW_STEPS: usize = 18;
@@ -702,6 +706,9 @@ struct RpgGame {
     sfx: Vec<Sfx>,
     muted: bool,
     sounds_loaded: bool,
+    /// The tune the engine was last told to play, and its handle for stopping it.
+    music_now: Option<Track>,
+    music_handle: Option<SoundHandle>,
     gold: Wallet,
     shop: Option<ShopScreen>,
     ranch: Ranch,
@@ -761,6 +768,8 @@ impl RpgGame {
             sfx: Vec::new(),
             muted: false,
             sounds_loaded: false,
+            music_now: None,
+            music_handle: None,
             skill_db,
             gold: Wallet::new(START_GOLD),
             shop: None,
@@ -946,11 +955,45 @@ impl RpgGame {
             for sound in Sfx::ALL {
                 engine.load_sound(sound.name(), Sound::new(sound.wav(), 1, sfx::SAMPLE_RATE));
             }
+            for track in Track::ALL {
+                engine.load_sound(track.name(), Sound::new(track.wav(), 1, sfx::SAMPLE_RATE));
+            }
             self.sounds_loaded = true;
         }
         for sound in self.take_sounds() {
-            engine.play_sound(sound.name(), SoundSettings { volume: SFX_VOLUME, speed: 1.0 });
+            engine.play_sound(sound.name(), SoundSettings { volume: SFX_VOLUME, speed: 1.0, looping: false });
         }
+        if let Some(next) = self.music_change() {
+            if let Some(handle) = self.music_handle.take() {
+                engine.stop_sound(handle);
+            }
+            if let Some(track) = next {
+                self.music_handle = engine.play_sound(track.name(), SoundSettings { volume: MUSIC_VOLUME, speed: 1.0, looping: true });
+            }
+        }
+    }
+
+    /// The tune that should be playing now: the battle tune during a fight,
+    /// otherwise the map's, and none while muted.
+    fn wanted_music(&self) -> Option<Track> {
+        if self.muted {
+            None
+        } else if self.battle.is_some() {
+            Some(Track::Battle)
+        } else {
+            Track::for_map(&self.area.name)
+        }
+    }
+
+    /// `Some(new tune)` when the music has to change (`Some(None)` means
+    /// stop), remembering it; `None` when the right tune is already playing.
+    fn music_change(&mut self) -> Option<Option<Track>> {
+        let wanted = self.wanted_music();
+        if wanted == self.music_now {
+            return None;
+        }
+        self.music_now = wanted;
+        Some(wanted)
     }
 
     /// Turns sound on or off (the M key).
@@ -2963,6 +3006,45 @@ mod tests {
         assert_eq!(game.take_sounds(), [Sfx::Coin]);
         game.update_shop(shop_screen::Keys::default());
         assert!(game.take_sounds().is_empty(), "no deal, no coin sound");
+    }
+
+    #[test]
+    fn each_map_and_battle_has_its_own_tune_and_it_changes_only_when_needed() {
+        let mut game = RpgGame::new();
+        assert_eq!(game.music_change(), Some(Some(Track::Village)), "the first frame starts the village tune");
+        assert_eq!(game.music_change(), None, "and then leaves it playing");
+
+        game.enter("cabin", "door").unwrap();
+        assert_eq!(game.music_change(), Some(Some(Track::Cabin)));
+        game.enter("village", "start").unwrap();
+        assert_eq!(game.music_change(), Some(Some(Track::Village)));
+        game.enter("forest", "gate").unwrap();
+        assert_eq!(game.music_change(), Some(Some(Track::Forest)));
+        assert_eq!(game.music_change(), None);
+
+        game.start_battle(0);
+        assert!(game.battle.is_some());
+        assert_eq!(game.music_change(), Some(Some(Track::Battle)), "a fight has its own music");
+        game.battle = None;
+        assert_eq!(game.music_change(), Some(Some(Track::Forest)), "back to the map's tune afterwards");
+    }
+
+    #[test]
+    fn muting_stops_the_music_and_unmuting_restarts_it() {
+        let mut game = RpgGame::new();
+        game.music_change();
+        game.toggle_mute();
+        assert_eq!(game.music_change(), Some(None), "muted: stop");
+        assert_eq!(game.music_change(), None);
+        game.toggle_mute();
+        assert_eq!(game.music_change(), Some(Some(Track::Village)));
+    }
+
+    #[test]
+    fn every_map_in_the_game_has_a_tune() {
+        for (name, _) in MAPS {
+            assert!(Track::for_map(name).is_some(), "map '{name}' has no music");
+        }
     }
 
     // ---- skills ----

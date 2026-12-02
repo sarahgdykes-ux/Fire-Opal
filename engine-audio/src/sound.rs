@@ -4,6 +4,8 @@ use std::path::Path;
 pub struct SoundSettings {
     pub volume: f32,
     pub speed: f32,
+    /// Repeat forever (until stopped), for music.
+    pub looping: bool,
 }
 
 impl Default for SoundSettings {
@@ -11,6 +13,7 @@ impl Default for SoundSettings {
         Self {
             volume: 1.0,
             speed: 1.0,
+            looping: false,
         }
     }
 }
@@ -66,5 +69,6 @@ mod tests {
         let settings = SoundSettings::default();
         assert_eq!(settings.volume, 1.0);
         assert_eq!(settings.speed, 1.0);
+        assert!(!settings.looping);
     }
 }

@@ -149,6 +149,14 @@ impl Engine {
         }
     }
 
+    /// Stops a sound started with [`play_sound`](Self::play_sound) (needed
+    /// for looping music, which never ends by itself).
+    pub fn stop_sound(&mut self, handle: SoundHandle) {
+        if let Some(audio) = &mut self.audio {
+            audio.stop(handle);
+        }
+    }
+
     /// Plays a loaded sound. Does nothing without a sound device or if
     /// `name` was never loaded.
     pub fn play_sound(&mut self, name: &str, settings: SoundSettings) -> Option<SoundHandle> {
