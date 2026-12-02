@@ -24,6 +24,7 @@ pub mod save;
 pub mod shop;
 pub mod skills;
 pub mod text;
+pub mod title;
 pub mod volume;
 pub mod ysort;
 
@@ -45,5 +46,6 @@ pub use skills::{xp_to_next, Perk, SkillDb, SkillDef, SkillError, Skills};
 pub use mover::TopDownMover;
 pub use objects::{MapObjects, ObjectError, Prop, Spawn, Warp};
 pub use text::{char_count, reveal, wrap_text};
+pub use title::{SlotInfo, SlotState, TitleAction, TitleKeys, TitleMode, TitleScreen};
 pub use volume::Volume;
 pub use ysort::y_sort;
