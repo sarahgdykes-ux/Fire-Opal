@@ -79,6 +79,7 @@ pub struct BattleScreen {
     items: ListMenu,
     usable: Vec<HealItem>,
     queue: VecDeque<Event>,
+    sounds: Vec<crate::sfx::Sfx>,
     timer: f32,
     message: String,
     shown_hero_hp: u32,
@@ -131,6 +132,7 @@ impl BattleScreen {
             items: ListMenu::new(0, ITEM_ROWS),
             usable: Vec::new(),
             queue: VecDeque::new(),
+            sounds: Vec::new(),
             timer: 0.0,
             message,
             notice: String::new(),
@@ -167,6 +169,11 @@ impl BattleScreen {
     /// Kinds of the enemies tamed so far, in the order it happened.
     pub fn tamed_kinds(&self) -> Vec<&'static EnemyKind> {
         self.battle.tamed().iter().filter_map(|&i| self.kinds.get(i).copied()).collect()
+    }
+
+    /// The sounds for the battle lines shown since the last call.
+    pub fn take_sounds(&mut self) -> Vec<crate::sfx::Sfx> {
+        std::mem::take(&mut self.sounds)
     }
 
     #[cfg(test)]
@@ -372,6 +379,7 @@ impl BattleScreen {
     fn next_event(&mut self) -> bool {
         match self.queue.pop_front() {
             Some(event) => {
+                self.sounds.extend(crate::sfx::for_event(&event.kind));
                 self.message = event.text();
                 self.shown_hero_hp = event.hero_hp;
                 self.shown_enemy_hp = event.enemy_hp;

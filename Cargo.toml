@@ -1,7 +1,7 @@
 [workspace]
-# engine-audio is excluded until it is re-enabled (rodio build issues)
 members = [
     "engine-core",
+    "engine-audio",
     "engine-ecs",
     "engine-graphics",
     "engine-tilemap",
