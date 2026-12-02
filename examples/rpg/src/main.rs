@@ -12,8 +12,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use engine::{
-    AnimationPlayMode, Animator, Engine, Game, InputAction, Sprite, SpriteSheet, Texture, TileMap,
-    Tileset,
+    AnimationPlayMode, Animator, Engine, Game, InputAction, Sound, SoundSettings, Sprite, SpriteSheet, Texture,
+    TileMap, Tileset,
 };
 use engine_core::{Color, Rect, Vec2};
 use engine_graphics::{font::measure_text, Renderer};
@@ -33,16 +33,20 @@ mod items;
 mod progression;
 mod ranch_screen;
 mod shop_screen;
+mod sfx;
 mod shops;
 
 use battle::{BattleScreen, Finish, Keys};
 use enemies::EnemyKind;
 use farming::Tool;
 use ranch_screen::RanchScreen;
+use sfx::Sfx;
 use shop_screen::ShopScreen;
 
 /// World units per Tiled pixel: the 16px art is drawn at 2x.
 /// Gold in the purse at the start of a new game.
+/// How loud the sound effects are (0 to 1).
+const SFX_VOLUME: f32 = 0.5;
 const START_GOLD: u32 = 100;
 /// How many fixed steps behind the hero a companion trails, and how close it may stand.
 const FOLLOW_STEPS: usize = 18;
@@ -694,6 +698,10 @@ struct RpgGame {
     prompt_bed: bool,
     skills: Skills,
     skill_db: SkillDb,
+    /// Sounds waiting to be played, and whether the player muted them.
+    sfx: Vec<Sfx>,
+    muted: bool,
+    sounds_loaded: bool,
     gold: Wallet,
     shop: Option<ShopScreen>,
     ranch: Ranch,
@@ -750,6 +758,9 @@ impl RpgGame {
             seed_choice: 0,
             prompt_bed: false,
             skills: Skills::new(&skill_db),
+            sfx: Vec::new(),
+            muted: false,
+            sounds_loaded: false,
             skill_db,
             gold: Wallet::new(START_GOLD),
             shop: None,
@@ -911,8 +922,51 @@ impl RpgGame {
         let Some(screen) = self.shop.as_mut() else {
             return;
         };
-        if screen.update(keys, &self.assets.db, &mut self.inventory, &mut self.gold) {
+        let before = self.gold.gold();
+        let closed = screen.update(keys, &self.assets.db, &mut self.inventory, &mut self.gold);
+        if self.gold.gold() != before {
+            self.play(Sfx::Coin); // bought or sold something
+        }
+        if closed {
             self.shop = None;
+        }
+    }
+
+    /// Queues a sound effect (played at the end of the frame).
+    fn play(&mut self, sound: Sfx) {
+        if self.sfx.len() < 32 {
+            self.sfx.push(sound);
+        }
+    }
+
+    /// Hands the queued sounds to the engine (which stays silent without a
+    /// sound device). The sounds are generated and loaded on the first call.
+    fn play_queued_sounds(&mut self, engine: &mut Engine) {
+        if !self.sounds_loaded {
+            for sound in Sfx::ALL {
+                engine.load_sound(sound.name(), Sound::new(sound.wav(), 1, sfx::SAMPLE_RATE));
+            }
+            self.sounds_loaded = true;
+        }
+        for sound in self.take_sounds() {
+            engine.play_sound(sound.name(), SoundSettings { volume: SFX_VOLUME, speed: 1.0 });
+        }
+    }
+
+    /// Turns sound on or off (the M key).
+    fn toggle_mute(&mut self) {
+        self.muted = !self.muted;
+        self.sfx.clear();
+        self.show_toast(if self.muted { "Sound off" } else { "Sound on" }.to_string());
+    }
+
+    /// The sounds to play now: none while muted. Empties the queue either way.
+    fn take_sounds(&mut self) -> Vec<Sfx> {
+        let queued = std::mem::take(&mut self.sfx);
+        if self.muted {
+            Vec::new()
+        } else {
+            queued
         }
     }
 
@@ -940,6 +994,7 @@ impl RpgGame {
             match self.inventory.add(&self.assets.db, &item, qty) {
                 Ok(left) if left == qty => {
                     self.show_toast("Your bag is full".to_string());
+                    self.play(Sfx::Deny);
                     i += 1;
                 }
                 Ok(left) => {
@@ -958,6 +1013,7 @@ impl RpgGame {
                         self.with_xp(message, progression::FORAGING, xp)
                     } } else { message };
                     self.show_toast(message);
+                    self.play(Sfx::Pickup);
                 }
                 Err(e) => {
                     eprintln!("pickup failed: {e}");
@@ -1065,6 +1121,7 @@ impl RpgGame {
     fn award(&mut self, skill: &str, xp: u32) -> Option<String> {
         let levels = self.skills.gain(skill, xp).ok()?;
         let reached = *levels.last()?;
+        self.play(Sfx::LevelUp);
         let def = self.skill_db.get(skill);
         let name = def.map_or(skill, |d| d.name.as_str());
         let mut line = format!("{name} level {reached}!");
@@ -1082,6 +1139,27 @@ impl RpgGame {
         match self.award(skill, xp) {
             Some(level_up) => format!("{message} {level_up}"),
             None => message,
+        }
+    }
+
+    /// Uses the held tool (the F key): shows what happened and plays its sound,
+    /// or a "no" sound with the reason.
+    fn use_held_tool(&mut self) {
+        let tool = self.tool;
+        match self.use_tool() {
+            Ok(message) => {
+                self.play(match tool {
+                    Tool::Hoe => Sfx::Till,
+                    Tool::WateringCan => Sfx::Water,
+                    Tool::Seeds => Sfx::Plant,
+                    Tool::Hand => Sfx::Harvest,
+                });
+                self.show_toast(message);
+            }
+            Err(message) => {
+                self.play(Sfx::Deny);
+                self.show_toast(message);
+            }
         }
     }
 
@@ -1403,8 +1481,9 @@ impl RpgGame {
         }
 
         if let Some(warp) = self.area.objects.warp_at(rect).cloned() {
-            if let Err(message) = self.enter(&warp.map, &warp.spawn) {
-                eprintln!("warp failed: {message}");
+            match self.enter(&warp.map, &warp.spawn) {
+                Ok(()) => self.play(Sfx::Door),
+                Err(message) => eprintln!("warp failed: {message}"),
             }
         }
     }
@@ -1446,7 +1525,11 @@ impl RpgGame {
         let Some(screen) = self.battle.as_mut() else {
             return;
         };
-        let Some(finish) = screen.update(dt, keys, &mut self.inventory, &self.assets.db) else {
+        let finish = screen.update(dt, keys, &mut self.inventory, &self.assets.db);
+        for sound in screen.take_sounds() {
+            self.play(sound);
+        }
+        let Some(finish) = finish else {
             return;
         };
         if let Some(screen) = self.battle.take() {
@@ -1536,6 +1619,7 @@ impl Game for RpgGame {
         let down = [KeyCode::S, KeyCode::Down].iter().any(|k| keyboard.is_just_pressed(*k));
         let menu_key = [KeyCode::Tab, KeyCode::I].iter().any(|k| keyboard.is_just_pressed(*k));
         let use_key = keyboard.is_just_pressed(KeyCode::F);
+        let mute_key = keyboard.is_just_pressed(KeyCode::M);
         let picked_tool = [
             (KeyCode::Key1, Tool::Hoe),
             (KeyCode::Key2, Tool::WateringCan),
@@ -1581,10 +1665,11 @@ impl Game for RpgGame {
                 self.select_tool(tool);
             }
             if use_key && self.talk.is_none() {
-                match self.use_tool() {
-                    Ok(message) | Err(message) => self.show_toast(message),
-                }
+                self.use_held_tool();
             }
+        }
+        if mute_key {
+            self.toggle_mute();
         }
         self.tick_time(dt);
         let free = self.time_flows();
@@ -1598,6 +1683,7 @@ impl Game for RpgGame {
             self.toast = None;
         }
         self.animate(dt, alpha);
+        self.play_queued_sounds(engine);
 
         let target = self.render_pos(alpha);
         let bounds = self.area.map.world_bounds();
@@ -1704,7 +1790,7 @@ impl Game for RpgGame {
             };
             renderer.draw_text(10, 62, &held, Color::new(1.0, 0.85, 0.3, 1.0), 1);
             let y = renderer.height() as i32 - 18;
-            renderer.draw_text(10, y, "WASD: walk   E: talk/sleep   1-4: tool   F: use   Tab: menu", Color::WHITE, 1);
+            renderer.draw_text(10, y, "WASD: walk   E: talk/sleep   1-4: tool   F: use   Tab: menu   M: sound", Color::WHITE, 1);
 
             if let Some((message, _)) = &self.toast {
                 let half_width = measure_text(message, TEXT_SCALE).0 as i32 / 2;
@@ -2779,6 +2865,104 @@ mod tests {
         game.update_pause(true, false, false, false); // use
         assert_eq!(game.hero.hp(), 15, "a pumpkin heals 14");
         assert_eq!(game.inventory.count("pumpkin"), 0);
+    }
+
+    // ---- sound ----
+
+    #[test]
+    fn farming_plays_a_sound_for_each_tool_and_a_no_for_mistakes() {
+        let mut game = RpgGame::new();
+        give(&mut game, "turnip_seed", 1);
+        aim_at(&mut game, PLOT);
+        let sounds = |game: &mut RpgGame| game.take_sounds();
+        game.select_tool(Tool::Hoe);
+        game.use_held_tool();
+        assert_eq!(sounds(&mut game), [Sfx::Till]);
+        game.use_held_tool();
+        assert_eq!(sounds(&mut game), [Sfx::Deny], "already tilled");
+        game.select_tool(Tool::Seeds);
+        game.use_held_tool();
+        assert_eq!(sounds(&mut game), [Sfx::Plant]);
+        game.select_tool(Tool::WateringCan);
+        game.use_held_tool();
+        assert_eq!(sounds(&mut game), [Sfx::Water]);
+        game.begin_day();
+        grow(&mut game, 3);
+        game.select_tool(Tool::Hand);
+        game.use_held_tool();
+        assert_eq!(sounds(&mut game), [Sfx::Harvest]);
+    }
+
+    #[test]
+    fn leveling_up_picking_things_up_and_shopping_make_sounds() {
+        let mut game = RpgGame::new();
+        game.skills.gain(FARMING, 29).unwrap();
+        assert!(game.award(FARMING, 1).is_some());
+        assert_eq!(game.take_sounds(), [Sfx::LevelUp]);
+        assert!(game.award(FARMING, 1).is_none());
+        assert!(game.take_sounds().is_empty(), "no level, no jingle");
+
+        stand_on(&mut game, "apple1");
+        game.step(1.0 / 60.0);
+        assert_eq!(game.take_sounds(), [Sfx::Pickup]);
+
+        // A full bag says no instead.
+        let mut full = RpgGame::new();
+        let db = items::item_db();
+        full.inventory.add(&db, "old_key", INVENTORY_SLOTS as u32).unwrap();
+        stand_on(&mut full, "apple1");
+        full.step(1.0 / 60.0);
+        assert_eq!(full.take_sounds(), [Sfx::Deny]);
+    }
+
+    #[test]
+    fn muting_silences_everything_and_unmuting_brings_it_back() {
+        let mut game = RpgGame::new();
+        game.play(Sfx::Coin);
+        game.toggle_mute();
+        assert!(game.muted);
+        assert_eq!(game.toast.as_ref().unwrap().0, "Sound off");
+        game.play(Sfx::Hit);
+        assert!(game.take_sounds().is_empty(), "muted");
+        assert!(game.sfx.is_empty(), "the queue is emptied either way");
+        game.toggle_mute();
+        assert_eq!(game.toast.as_ref().unwrap().0, "Sound on");
+        game.play(Sfx::Hit);
+        assert_eq!(game.take_sounds(), [Sfx::Hit]);
+    }
+
+    #[test]
+    fn the_sound_queue_never_grows_without_bound() {
+        let mut game = RpgGame::new();
+        for _ in 0..1000 {
+            game.play(Sfx::Pickup);
+        }
+        assert_eq!(game.take_sounds().len(), 32);
+    }
+
+    #[test]
+    fn warping_and_shopping_play_sounds() {
+        let mut game = RpgGame::new();
+        game.pos = body_at_spawn(&game, "cabin_door");
+        game.prev_pos = game.pos;
+        settle(&mut game, Vec2::new(0.0, -1.0), 120);
+        if game.area.name == "cabin" {
+            assert!(game.take_sounds().contains(&Sfx::Door), "walking through a door");
+        }
+
+        let mut game = RpgGame::new();
+        game.calendar = Calendar::at(0, 6 * 60);
+        stand_below(&mut game, "Merchant");
+        assert!(game.start_talk(800.0));
+        talk_through(&mut game);
+        assert!(game.shop.is_some());
+        game.sfx.clear();
+        let before = game.gold.gold();
+        game.update_shop(shop_screen::Keys { confirm: true, ..Default::default() }); // buy the first thing in stock
+        assert!(game.gold.gold() < before, "the first listing is affordable at the start");
+        assert_eq!(game.take_sounds(), [Sfx::Coin]);
+        game.update_shop(shop_screen::Keys::default());
+        assert!(game.take_sounds().is_empty(), "no deal, no coin sound");
     }
 
     // ---- skills ----

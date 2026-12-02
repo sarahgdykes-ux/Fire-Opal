@@ -12,7 +12,7 @@ The engine is built with a modular crate structure:
 - **engine-tilemap**: Tile maps: tilesets (atlas PNGs), layered maps, CSV/ASCII loading, camera-aware rendering, and exact swept AABB-vs-tile collision
 - **engine-physics**: Rigid body dynamics, AABB colliders, collision detection/resolution, and spatial hash broadphase
 - **engine-input**: Keyboard, mouse, and input mapping system
-- **engine-audio**: Sound loading and playback using rodio (temporarily disabled due to build issues)
+- **engine-audio**: Sound loading and playback using rodio. The `engine` crate opens the default sound device at start-up and exposes `engine.load_sound(name, Sound)` and `engine.play_sound(name, SoundSettings)`; with no sound device it stays silent instead of failing
 - **engine-tiled**: Reads maps saved from the [Tiled](https://www.mapeditor.org/) editor as JSON (no dependencies): tile layers, object layers, custom properties, `solid` tiles
 - **engine-rpg**: Top-down RPG building blocks: four-way `Direction`, `TopDownMover` (input to velocity, facing, idle/walk clip names), `y_sort`, `MapObjects` (spawn points, warps and props from a Tiled map), `wrap_text`, branching `Script`/`Conversation` dialogue with a typewriter effect, `find_interaction` (talk to what's in front of you), `ItemDb`/`Inventory` (stacking items with a fixed number of slots), `ListMenu` (cursor and scrolling for menus), `SaveData` (readable `key=value` save files), a `Calendar` (clock, days, seasons), farming (`CropDb`, `Farm`), skills that level with use (`SkillDb`, `Skills`), shops and gold (`Shop`, `Listing`, `Wallet`), taming, a ranch and battle companions (`SpeciesDb`, `Ranch`, `capture_chance`, `Battle::with_ally`), and turn-based combat: `Battle` (rounds, speed order, crits, defend, run), `Hero` (levels and XP) and a seedable `Rng`
 - **engine-ui**: UI elements (buttons, labels, panels) with layout and interaction
@@ -177,6 +177,15 @@ let (item, qty) = farm.harvest(&crops, "village", (27, 19))?;   // refused until
 A game day is 6 AM to 2 AM and takes about 14 real minutes; four seasons of 28 days make a year. Crops only grow on days they were watered, the soil dries every night, and a crop that doesn't suit the new season withers. Everything saves with `save_into` and loads with `load_from` (checked, like the other save data).
 
 In `examples/rpg`: draw a box object with Class `field` in Tiled to mark where soil can be tilled, and a box with Class `bed` to place a bed (stand in front and press E to sleep). Keys 1 to 4 pick the Hoe, Watering Can, Seeds (press 3 again for the next seed type) or Hand, and F uses the tool on the tile in front. The clock stops during conversations, menus and battles, the screen darkens at night outdoors, and passing out at bedtime wakes you in the cabin on half health. Crops are defined in `examples/rpg/src/farming.rs`; harvested crops heal when eaten from the menu. Older saves without a calendar or farm still load.
+
+### Sound
+
+`examples/rpg` plays sound effects (`examples/rpg/src/sfx.rs`) for picking things up, each farming tool (and a "no" buzz for mistakes), level-ups, shop purchases and sales, doors, and battle hits, crits, misses, heals, taming, victory and defeat. They are made in code (short sine, square and noise tones with a quick fade) and loaded into the engine as WAV data at start-up, so there are no audio files to ship. Press **M** to mute or unmute. In your own game:
+
+```rust
+engine.load_sound("coin", Sound::new(wav_bytes, 1, 22_050));      // once
+engine.play_sound("coin", SoundSettings { volume: 0.5, speed: 1.0 }); // any time
+```
 
 ### Skills
 ```rust
@@ -361,7 +370,7 @@ The example opens a window; the FPS counter is in the window title. Debug builds
 ## Future Enhancements
 
 - World-space text (name tags, damage numbers) and text clipping
-- Re-enable audio system (currently disabled due to Windows build issues)
+- Looping background music (the audio manager can play sounds once; looping needs rodio's repeat support)
 - Hardware-accelerated rendering (wgpu migration)
 - More physics features (rotation, polygons, continuous collision detection)
 - Scene management

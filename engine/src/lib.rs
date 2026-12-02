@@ -11,10 +11,11 @@ use winit::{
 use engine_core::Time;
 use engine_graphics::{Renderer, Camera};
 use engine_input::{Keyboard, Mouse, InputMap, KeyCode, MouseButton};
-// use engine_audio::AudioManager;  // Temporarily disabled
+use engine_audio::AudioManager;
 use engine_ui::UIManager;
 
 // Re-export commonly used types
+pub use engine_audio::{Sound, SoundHandle, SoundSettings};
 pub use engine_input::InputAction;
 pub use engine_ui::{Button, Label, Panel, UIElementId, UIElementKind};
 pub use engine_graphics::{
@@ -30,7 +31,8 @@ pub struct Engine {
     keyboard: Keyboard,
     mouse: Mouse,
     input_map: InputMap,
-    // audio: Option<AudioManager>,  // Temporarily disabled
+    /// `None` when there is no sound device: the game then runs silently.
+    audio: Option<AudioManager>,
     ui: UIManager,
     time: Time,
     is_running: bool,
@@ -46,7 +48,7 @@ impl Engine {
             keyboard: Keyboard::new(),
             mouse: Mouse::new(),
             input_map: InputMap::new(),
-            // audio: AudioManager::new().ok(),  // Temporarily disabled
+            audio: AudioManager::new().ok(),
             ui: UIManager::new(),
             time: Time::new(1.0 / 60.0),
             is_running: true,
@@ -129,9 +131,29 @@ impl Engine {
         &self.input_map
     }
 
-    // pub fn audio(&mut self) -> Option<&mut AudioManager> {  // Temporarily disabled
-    //     self.audio.as_mut()
-    // }
+    /// The audio manager, or `None` if no sound device could be opened.
+    pub fn audio(&mut self) -> Option<&mut AudioManager> {
+        self.audio.as_mut()
+    }
+
+    /// Whether sound can be played at all (a sound device was found).
+    pub fn has_audio(&self) -> bool {
+        self.audio.is_some()
+    }
+
+    /// Registers a sound under `name` for [`play_sound`](Self::play_sound).
+    /// Does nothing without a sound device.
+    pub fn load_sound(&mut self, name: &str, sound: Sound) {
+        if let Some(audio) = &mut self.audio {
+            audio.load_sound(name.to_string(), sound);
+        }
+    }
+
+    /// Plays a loaded sound. Does nothing without a sound device or if
+    /// `name` was never loaded.
+    pub fn play_sound(&mut self, name: &str, settings: SoundSettings) -> Option<SoundHandle> {
+        self.audio.as_mut()?.play(name, settings)
+    }
 
     pub fn ui(&self) -> &UIManager {
         &self.ui
@@ -176,9 +198,9 @@ impl Engine {
     fn update(&mut self) {
         let _delta = self.time.tick();
 
-        // if let Some(audio) = &mut self.audio {  // Temporarily disabled
-        //     audio.cleanup_finished();
-        // }
+        if let Some(audio) = &mut self.audio {
+            audio.cleanup_finished();
+        }
         
         let mouse_pos = self.mouse.position();
         let mouse_pressed = self.mouse.is_pressed(engine_input::MouseButton::Left);
