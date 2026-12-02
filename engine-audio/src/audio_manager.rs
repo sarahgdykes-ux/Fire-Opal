@@ -41,9 +41,12 @@ impl AudioManager {
 
         let sink = Sink::try_new(&self.stream_handle).ok()?;
         sink.set_volume(settings.volume);
-        // Note: rodio's looping API has changed - looping disabled for now
-        // To enable looping, you would need to use rodio's source looping methods
-        sink.append(source);
+        if settings.looping {
+            // Plays the sound over and over without a gap (rodio buffers it to repeat).
+            sink.append(source.repeat_infinite());
+        } else {
+            sink.append(source);
+        }
 
         let handle = SoundHandle(self.next_handle);
         self.next_handle += 1;

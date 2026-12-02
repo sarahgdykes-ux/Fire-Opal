@@ -184,8 +184,10 @@ In `examples/rpg`: draw a box object with Class `field` in Tiled to mark where s
 
 ```rust
 engine.load_sound("coin", Sound::new(wav_bytes, 1, 22_050));      // once
-engine.play_sound("coin", SoundSettings { volume: 0.5, speed: 1.0 }); // any time
+engine.play_sound("coin", SoundSettings { volume: 0.5, speed: 1.0, looping: false }); // any time
 ```
+
+Each map has its own background music (`examples/rpg/src/music.rs`): a cheerful tune in the village, a slow soft one in the cabin, a sparse mysterious one in the forest, and a fast one with drums during battles. The tunes are written as note names (`"E5/1 G5/1 C6/2"`, note and length in beats) for a melody and a bass line, and rendered to one loop of WAV data at start-up. Play a sound with `looping: true` to repeat it without gaps, and stop it with `engine.stop_sound(handle)` using the handle `play_sound` returned. To give a new map music, add a tune to `Track` and map the map's name in `Track::for_map`; a test checks every map in the game has one. The M key silences music too.
 
 ### Skills
 ```rust
@@ -370,7 +372,6 @@ The example opens a window; the FPS counter is in the window title. Debug builds
 ## Future Enhancements
 
 - World-space text (name tags, damage numbers) and text clipping
-- Looping background music (the audio manager can play sounds once; looping needs rodio's repeat support)
 - Hardware-accelerated rendering (wgpu migration)
 - More physics features (rotation, polygons, continuous collision detection)
 - Scene management
