@@ -21,7 +21,7 @@ use engine_input::KeyCode;
 use engine_rpg::{
     find_interaction, wrap_text, y_sort, Calendar, Conversation, CropDb, Direction, Farm, Hero,
     Inventory, ItemDb, ListMenu, MapObjects, Node, Rng, SaveData, SaveError, Script, SkillDb,
-    Ranch, Skills, SpeciesDb, TopDownMover, Wallet,
+    Ranch, Skills, SpeciesDb, TopDownMover, Volume, Wallet,
 };
 use engine_tiled::{Properties, TiledMap};
 
@@ -78,7 +78,9 @@ const SAVE_PATH: &str = "savegame.txt";
 const ITEM_ROWS: usize = 6; // item rows visible in the menu at once
 const PICKUP_SIZE: f32 = 24.0; // world units; walk over it to pick it up
 const TOAST_SECONDS: f32 = 2.5;
-const PAUSE_ENTRIES: [&str; 5] = ["Items", "Skills", "Save", "Load", "Close"];
+const PAUSE_ENTRIES: [&str; 6] = ["Items", "Skills", "Save", "Load", "Volume", "Close"];
+/// Which pause-menu entry is the volume slider.
+const VOLUME_ENTRY: usize = 4;
 const START_MAP: &str = "village";
 const START_SPAWN: &str = "start";
 const HERO_NAME: &str = "Hero";
@@ -571,6 +573,8 @@ fn draw_pause(
     calendar: &Calendar,
     skills: &Skills,
     skill_db: &SkillDb,
+    volume: Volume,
+    muted: bool,
 ) {
     let (w, h) = (renderer.width() as f32, renderer.height() as f32);
     let (pw, ph) = (440.0_f32.min(w - 20.0), 320.0_f32.min(h - 20.0));
@@ -589,6 +593,18 @@ fn draw_pause(
                 let selected = pause.main.selected() == Some(i);
                 let label = format!("{} {entry}", if selected { ">" } else { " " });
                 renderer.draw_text(x + 8, y, &label, if selected { gold } else { Color::WHITE }, TEXT_SCALE);
+                if i == VOLUME_ENTRY {
+                    let bar = Rect::from_min_size(Vec2::new((x + 140) as f32, (y + 4) as f32), Vec2::new(150.0, 10.0));
+                    renderer.fill_rect(bar, Color::new(0.2, 0.2, 0.25, 1.0));
+                    let fraction = f32::from(volume.level()) / f32::from(Volume::MAX);
+                    if fraction > 0.0 {
+                        let fill = if muted { Color::new(0.5, 0.5, 0.5, 1.0) } else { Color::new(0.4, 0.7, 1.0, 1.0) };
+                        renderer.fill_rect(Rect::from_min_size(bar.min, Vec2::new(bar.size().x * fraction, 10.0)), fill);
+                    }
+                    renderer.draw_rect(bar, Color::WHITE);
+                    let words = if muted { format!("{}% (muted)", volume.percent()) } else { format!("{}%", volume.percent()) };
+                    renderer.draw_text(x + 300, y + 3, &words, Color::new(0.8, 0.8, 0.8, 1.0), 1);
+                }
                 y += LINE_HEIGHT + 4;
             }
             let status = format!(
@@ -663,7 +679,7 @@ fn draw_pause(
         renderer.draw_text(x, (rect.max.y - 28.0) as i32, &pause.notice, Color::new(0.6, 1.0, 0.6, 1.0), 1);
     }
     let hint = match pause.screen {
-        Screen::Main => "W/S: choose   E: select   Tab: close",
+        Screen::Main => "W/S: choose   E: select   A/D: volume   Tab: close",
         Screen::Items => "W/S: choose   E: use   Tab: back",
         Screen::Skills => "Tab: back",
     };
@@ -705,6 +721,10 @@ struct RpgGame {
     /// Sounds waiting to be played, and whether the player muted them.
     sfx: Vec<Sfx>,
     muted: bool,
+    /// The player's volume setting, and whether the playing music still
+    /// has to be told about a change.
+    volume: Volume,
+    volume_dirty: bool,
     sounds_loaded: bool,
     /// The tune the engine was last told to play, and its handle for stopping it.
     music_now: Option<Track>,
@@ -767,6 +787,8 @@ impl RpgGame {
             skills: Skills::new(&skill_db),
             sfx: Vec::new(),
             muted: false,
+            volume: Volume::default(),
+            volume_dirty: false,
             sounds_loaded: false,
             music_now: None,
             music_handle: None,
@@ -960,15 +982,21 @@ impl RpgGame {
             }
             self.sounds_loaded = true;
         }
+        let (sfx_volume, music_volume) = (self.sfx_volume(), self.music_volume());
+        if std::mem::take(&mut self.volume_dirty) {
+            if let Some(handle) = self.music_handle {
+                engine.set_sound_volume(handle, music_volume);
+            }
+        }
         for sound in self.take_sounds() {
-            engine.play_sound(sound.name(), SoundSettings { volume: SFX_VOLUME, speed: 1.0, looping: false });
+            engine.play_sound(sound.name(), SoundSettings { volume: sfx_volume, speed: 1.0, looping: false });
         }
         if let Some(next) = self.music_change() {
             if let Some(handle) = self.music_handle.take() {
                 engine.stop_sound(handle);
             }
             if let Some(track) = next {
-                self.music_handle = engine.play_sound(track.name(), SoundSettings { volume: MUSIC_VOLUME, speed: 1.0, looping: true });
+                self.music_handle = engine.play_sound(track.name(), SoundSettings { volume: music_volume, speed: 1.0, looping: true });
             }
         }
     }
@@ -1303,6 +1331,7 @@ impl RpgGame {
                             }
                             Some(2) => PauseAction::Save,
                             Some(3) => PauseAction::Load,
+                            Some(VOLUME_ENTRY) => PauseAction::Nothing,
                             _ => PauseAction::Close,
                         }
                     } else {
@@ -1358,6 +1387,29 @@ impl RpgGame {
         }
     }
 
+    /// Left/right on the Volume entry of the pause menu: one step quieter
+    /// (negative) or louder, with a blip to hear the new level.
+    fn nudge_volume(&mut self, steps: i32) {
+        let on_slider = self
+            .pause
+            .as_ref()
+            .is_some_and(|p| p.screen == Screen::Main && p.main.selected() == Some(VOLUME_ENTRY));
+        if on_slider && self.volume.step(steps) {
+            self.volume_dirty = true;
+            self.play(Sfx::Pickup);
+        }
+    }
+
+    /// What sound effects and the music are played at: their tuned volume
+    /// times the player's setting.
+    fn sfx_volume(&self) -> f32 {
+        (SFX_VOLUME * self.volume.gain()).min(1.0)
+    }
+
+    fn music_volume(&self) -> f32 {
+        (MUSIC_VOLUME * self.volume.gain()).min(1.0)
+    }
+
     /// Uses the item in bag slot `slot` from the menu. Only healing items do
     /// anything, and only when there is health to restore.
     fn use_item(&mut self, slot: usize) {
@@ -1398,6 +1450,7 @@ impl RpgGame {
         self.skills.save_into(&mut data)?;
         self.gold.save_into(&mut data)?;
         self.ranch.save_into(&mut data)?;
+        self.volume.save_into(&mut data)?;
         let mut defeated: Vec<&String> = self.defeated.iter().collect();
         defeated.sort();
         for key in defeated {
@@ -1442,6 +1495,9 @@ impl RpgGame {
         let ranch = Ranch::load_from(data, &self.species, creatures::RANCH_CAPACITY)?;
         let gold = if data.get("gold").is_some() { Wallet::load_from(data)? } else { Wallet::new(START_GOLD) };
 
+        // Older saves have no volume: keep the setting the player has now.
+        let volume = Volume::load_from(data)?;
+
         let area = load_area(&map, &self.assets, &picked, &defeated).map_err(SaveError)?;
         let body = Self::player_rect_at(pos);
         if area.map.overlaps_solid(body) || Self::area_blocks(&area, body) {
@@ -1461,6 +1517,10 @@ impl RpgGame {
         self.skills = skills;
         self.gold = gold;
         self.ranch = ranch;
+        if let Some(volume) = volume {
+            self.volume = volume;
+            self.volume_dirty = true;
+        }
         self.reset_follower();
         self.ranch_screen = None;
         self.prompt_barn = false;
@@ -1698,6 +1758,13 @@ impl Game for RpgGame {
             self.update_ranch(ranch_screen::Keys { confirm, collect: use_key, release: keyboard.is_just_pressed(KeyCode::R), companion: keyboard.is_just_pressed(KeyCode::C), back, up, down });
         } else if self.pause.is_some() {
             self.update_pause(confirm, back, up, down);
+            let pressed = |keys: [KeyCode; 2]| keys.iter().any(|k| keyboard.is_just_pressed(*k));
+            if pressed([KeyCode::A, KeyCode::Left]) {
+                self.nudge_volume(-1);
+            }
+            if pressed([KeyCode::D, KeyCode::Right]) {
+                self.nudge_volume(1);
+            }
         } else if menu_key {
             self.open_pause();
         } else {
@@ -1849,7 +1916,7 @@ impl Game for RpgGame {
                 ranch_screen.draw(renderer, &self.species, &self.assets.db, &self.ranch);
             }
             if let Some(pause) = &self.pause {
-                draw_pause(renderer, pause, &self.inventory, &self.assets.db, &self.hero, &self.calendar, &self.skills, &self.skill_db);
+                draw_pause(renderer, pause, &self.inventory, &self.assets.db, &self.hero, &self.calendar, &self.skills, &self.skill_db, self.volume, self.muted);
             }
             if let Some(battle) = &self.battle {
                 battle.draw(renderer); // covers the whole screen
@@ -2277,8 +2344,9 @@ mod tests {
         let mut game = game_with_save_file("nofile");
         let before = (game.pos, game.tips);
         game.open_pause();
-        game.update_pause(false, false, true, false); // wrap to Close...
-        game.update_pause(false, false, true, false); // ...then Load
+        for _ in 0..3 {
+            game.update_pause(false, false, false, true); // Skills, Save, Load
+        }
         game.update_pause(true, false, false, false);
         assert!(game.pause.as_ref().unwrap().notice.contains("couldn't read"));
         assert_eq!((game.pos, game.tips), before);
@@ -3229,7 +3297,116 @@ mod tests {
         game.skills.gain(FARMING, 1_000_000).unwrap(); // a maxed skill draws too
         game.update_pause(true, false, false, false);
         let pause = game.pause.as_ref().unwrap();
-        draw_pause(&mut renderer, pause, &game.inventory, &game.assets.db, &game.hero, &game.calendar, &game.skills, &game.skill_db);
+        draw_pause(&mut renderer, pause, &game.inventory, &game.assets.db, &game.hero, &game.calendar, &game.skills, &game.skill_db, game.volume, game.muted);
+    }
+
+    /// Moves the pause menu's cursor onto the Volume entry.
+    fn select_volume_entry(game: &mut RpgGame) {
+        game.open_pause();
+        for _ in 0..VOLUME_ENTRY {
+            game.update_pause(false, false, false, true);
+        }
+        assert_eq!(game.pause.as_ref().unwrap().main.selected(), Some(VOLUME_ENTRY));
+        assert_eq!(PAUSE_ENTRIES[VOLUME_ENTRY], "Volume");
+    }
+
+    #[test]
+    fn left_and_right_change_the_volume_on_its_menu_entry() {
+        let mut game = RpgGame::new();
+        select_volume_entry(&mut game);
+        let start = game.volume.level();
+        game.nudge_volume(1);
+        assert_eq!(game.volume.level(), start + 1);
+        assert!(game.volume_dirty, "the playing music has to hear about it");
+        game.nudge_volume(-2);
+        assert_eq!(game.volume.level(), start - 1);
+        assert_eq!(game.take_sounds(), vec![Sfx::Pickup, Sfx::Pickup], "a blip per change");
+    }
+
+    #[test]
+    fn the_volume_stops_at_both_ends_without_blipping() {
+        let mut game = RpgGame::new();
+        select_volume_entry(&mut game);
+        for _ in 0..30 {
+            game.nudge_volume(-1);
+        }
+        assert!(game.volume.is_silent());
+        game.take_sounds();
+        game.nudge_volume(-1);
+        assert!(game.take_sounds().is_empty());
+        for _ in 0..30 {
+            game.nudge_volume(1);
+        }
+        assert_eq!(game.volume.level(), Volume::MAX);
+    }
+
+    #[test]
+    fn the_volume_only_changes_on_its_own_entry() {
+        let mut game = RpgGame::new();
+        game.open_pause(); // cursor on Items
+        game.nudge_volume(1);
+        assert_eq!(game.volume, Volume::default());
+        let mut game = RpgGame::new();
+        game.nudge_volume(1); // no menu at all
+        assert_eq!(game.volume, Volume::default());
+        select_volume_entry(&mut game);
+        game.update_pause(true, false, false, false); // E on the slider does nothing
+        assert!(game.pause.is_some());
+        assert_eq!(game.pause.as_ref().unwrap().screen, Screen::Main);
+    }
+
+    #[test]
+    fn the_setting_scales_what_is_played() {
+        let mut game = RpgGame::new();
+        assert_eq!(game.sfx_volume(), SFX_VOLUME);
+        assert_eq!(game.music_volume(), MUSIC_VOLUME);
+        game.volume = Volume::new(0);
+        assert_eq!(game.sfx_volume(), 0.0);
+        assert_eq!(game.music_volume(), 0.0);
+        game.volume = Volume::new(Volume::MAX);
+        assert!(game.sfx_volume() <= 1.0 && game.sfx_volume() > SFX_VOLUME);
+        assert!(game.music_volume() > MUSIC_VOLUME);
+    }
+
+    #[test]
+    fn the_volume_is_saved_with_the_game_and_old_saves_keep_the_current_one() {
+        let mut game = game_with_save_file("volume");
+        game.volume = Volume::new(8);
+        game.save_game(&game.save_path.clone()).unwrap();
+        game.volume = Volume::new(2);
+        game.load_game(&game.save_path.clone()).unwrap();
+        assert_eq!(game.volume.level(), 8);
+        assert!(game.volume_dirty);
+
+        let mut data = game.to_save().unwrap();
+        let text: String = data.to_text().lines().filter(|l| !l.starts_with("volume=")).collect::<Vec<_>>().join("\n");
+        data = SaveData::from_text(&(text + "\n")).unwrap();
+        assert!(data.get("volume").is_none());
+        game.volume = Volume::new(3);
+        game.apply_save(&data).unwrap();
+        assert_eq!(game.volume.level(), 3, "an old save leaves the setting alone");
+    }
+
+    #[test]
+    fn a_damaged_volume_refuses_the_save_and_changes_nothing() {
+        let mut game = game_with_save_file("badvolume");
+        let mut data = game.to_save().unwrap();
+        data.set("volume", 99).unwrap();
+        game.volume = Volume::new(4);
+        assert!(game.apply_save(&data).is_err());
+        assert_eq!(game.volume.level(), 4);
+    }
+
+    #[test]
+    fn the_menu_draws_the_slider() {
+        let mut game = RpgGame::new();
+        let mut renderer = Renderer::new(640, 480);
+        select_volume_entry(&mut game);
+        for muted in [false, true] {
+            game.muted = muted;
+            let pause = game.pause.as_ref().unwrap();
+            draw_pause(&mut renderer, pause, &game.inventory, &game.assets.db, &game.hero, &game.calendar, &game.skills, &game.skill_db, game.volume, game.muted);
+        }
     }
 
     #[test]

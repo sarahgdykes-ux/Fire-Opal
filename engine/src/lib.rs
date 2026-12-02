@@ -157,6 +157,13 @@ impl Engine {
         }
     }
 
+    /// Changes the volume (0.0 to 1.0) of a sound that is already playing.
+    pub fn set_sound_volume(&mut self, handle: SoundHandle, volume: f32) {
+        if let Some(audio) = &mut self.audio {
+            audio.set_volume(handle, volume);
+        }
+    }
+
     /// Plays a loaded sound. Does nothing without a sound device or if
     /// `name` was never loaded.
     pub fn play_sound(&mut self, name: &str, settings: SoundSettings) -> Option<SoundHandle> {

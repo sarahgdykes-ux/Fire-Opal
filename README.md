@@ -189,6 +189,8 @@ engine.play_sound("coin", SoundSettings { volume: 0.5, speed: 1.0, looping: fals
 
 Each map has its own background music (`examples/rpg/src/music.rs`): a cheerful tune in the village, a slow soft one in the cabin, a sparse mysterious one in the forest, and a fast one with drums during battles. The tunes are written as note names (`"E5/1 G5/1 C6/2"`, note and length in beats) for a melody and a bass line, and rendered to one loop of WAV data at start-up. Play a sound with `looping: true` to repeat it without gaps, and stop it with `engine.stop_sound(handle)` using the handle `play_sound` returned. To give a new map music, add a tune to `Track` and map the map's name in `Track::for_map`; a test checks every map in the game has one. The M key silences music too.
 
+**Volume.** The Tab menu has a Volume entry: move onto it and press A/D (or the arrow keys) to change the level from 0 to 10 (5 is the loudness the sounds were tuned for). The music changes as you press, with a blip to hear the level, and the setting is saved and loaded with the game (older saves leave it alone). The setting itself is the small `engine_rpg::Volume` type (`louder`, `quieter`, `gain`, `save_into`/`load_from`); `engine.set_sound_volume(handle, volume)` changes a sound that is already playing.
+
 ### Skills
 ```rust
 let db = SkillDb::new(vec![SkillDef::new("farming", "Farming"), SkillDef::new("foraging", "Foraging")])?;
