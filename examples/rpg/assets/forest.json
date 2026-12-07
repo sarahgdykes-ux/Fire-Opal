@@ -148,6 +148,11 @@
   "rotation": 0,
   "visible": true,
   "properties": [
+      {
+       "name": "quests",
+       "type": "string",
+       "value": "foragers_basket"
+      },
    {
     "name": "text",
     "type": "string",

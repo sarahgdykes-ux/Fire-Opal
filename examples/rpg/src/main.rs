@@ -20,7 +20,7 @@ use engine_graphics::{font::measure_text, Renderer};
 use engine_input::KeyCode;
 use engine_rpg::{
     find_interaction, wrap_text, y_sort, Calendar, Conversation, CropDb, Direction, Farm, Hero,
-    Inventory, ItemDb, ListMenu, MapObjects, Node, Rng, SaveData, SaveError, Script, SkillDb,
+    Inventory, ItemDb, ListMenu, MapObjects, Node, ObjectiveKind, QuestDb, QuestLog, Rng, SaveData, SaveError, Script, SkillDb,
     Ranch, Skills, SlotState, SpeciesDb, TitleAction, TitleKeys, TitleMode, TitleScreen, TopDownMover, Volume, Wallet,
 };
 use engine_tiled::{Properties, TiledMap};
@@ -32,6 +32,7 @@ mod farming;
 mod items;
 mod music;
 mod progression;
+mod quests;
 mod ranch_screen;
 mod shop_screen;
 mod sfx;
@@ -77,14 +78,15 @@ const INVENTORY_SLOTS: usize = 8;
 /// The save files, one per slot. The first is the single save file older
 /// versions of the game used, so existing saves show up in slot 1.
 const SAVE_SLOTS: [&str; 3] = ["savegame.txt", "savegame2.txt", "savegame3.txt"];
+const QUEST_ROWS: usize = 5;
 const ITEM_ROWS: usize = 6; // item rows visible in the menu at once
 const PICKUP_SIZE: f32 = 24.0; // world units; walk over it to pick it up
 const TOAST_SECONDS: f32 = 2.5;
-const PAUSE_ENTRIES: [&str; 7] = ["Items", "Skills", "Save", "Load", "Volume", "Title", "Close"];
+const PAUSE_ENTRIES: [&str; 8] = ["Items", "Skills", "Quests", "Save", "Load", "Volume", "Title", "Close"];
 /// The entry that goes back to the title screen.
-const TITLE_ENTRY: usize = 5;
+const TITLE_ENTRY: usize = 6;
 /// Which pause-menu entry is the volume slider.
-const VOLUME_ENTRY: usize = 4;
+const VOLUME_ENTRY: usize = 5;
 const START_MAP: &str = "village";
 const START_SPAWN: &str = "start";
 const HERO_NAME: &str = "Hero";
@@ -255,6 +257,7 @@ struct Npc {
     sprite: Sprite,
     script: Script,
     shop: Option<String>, // opens this shop when the conversation ends
+    quests: Vec<String>,  // quests this person gives, in the order they offer them
 }
 
 /// Things every area needs that are loaded once.
@@ -264,16 +267,20 @@ struct Assets {
     item_sheet: SpriteSheet,
     enemy_textures: Vec<(&'static str, Arc<Texture>)>,
     db: ItemDb,
+    quests: QuestDb,
 }
 
 impl Assets {
     fn load() -> Self {
+        let db = items::item_db();
+        let quests = quests::quest_db(&db, &creatures::species_db(&db));
         Self {
             tree_texture: Arc::new(make_tree_texture()),
             npc_sheet: make_character_sheet(NPC_SHIRT),
             item_sheet: items::make_item_sheet(),
             enemy_textures: enemies::all().iter().map(|k| (k.id, Arc::new(enemies::make_texture(k)))).collect(),
-            db: items::item_db(),
+            db,
+            quests,
         }
     }
 
@@ -399,9 +406,20 @@ fn load_area(
                 return Err(format!("{name}: npc '{}' uses unknown shop '{id}'", prop.name));
             }
         }
+        let quests: Vec<String> = prop
+            .properties
+            .get_str("quests")
+            .map(|list| list.split(',').map(|q| q.trim().to_string()).filter(|q| !q.is_empty()).collect())
+            .unwrap_or_default();
+        for q in &quests {
+            if assets.quests.get(q).is_none() {
+                return Err(format!("{name}: npc '{}' gives unknown quest '{q}'", prop.name));
+            }
+        }
         npcs.push(Npc {
             name: prop.name.clone(),
             shop,
+            quests,
             feet: prop.pos,
             rect: Rect::from_center(Vec2::new(prop.pos.x, prop.pos.y - 7.0), Vec2::new(20.0, 14.0)),
             sprite,
@@ -536,6 +554,7 @@ enum Screen {
     Main,
     Items,
     Skills,
+    Quests,
 }
 
 /// The pause menu: a short main list, and the item list under "Items".
@@ -543,15 +562,17 @@ struct Pause {
     screen: Screen,
     main: ListMenu,
     items: ListMenu,
+    quests: ListMenu,
     notice: String, // result of the last Save / Load, shown at the bottom
 }
 
 impl Pause {
-    fn new(inventory: &Inventory) -> Self {
+    fn new(inventory: &Inventory, active_quests: usize) -> Self {
         Self {
             screen: Screen::Main,
             main: ListMenu::new(PAUSE_ENTRIES.len(), PAUSE_ENTRIES.len()),
             items: ListMenu::new(inventory.len(), ITEM_ROWS),
+            quests: ListMenu::new(active_quests, QUEST_ROWS),
             notice: String::new(),
         }
     }
@@ -581,6 +602,7 @@ fn draw_pause(
     skill_db: &SkillDb,
     volume: Volume,
     muted: bool,
+    quests: (&QuestDb, &QuestLog, &SpeciesDb),
 ) {
     let (w, h) = (renderer.width() as f32, renderer.height() as f32);
     let (pw, ph) = (440.0_f32.min(w - 20.0), 320.0_f32.min(h - 20.0));
@@ -648,6 +670,39 @@ fn draw_pause(
                 y += 64;
             }
         }
+        Screen::Quests => {
+            let (qdb, log, species) = quests;
+            let active = log.active();
+            renderer.draw_text(x, y, &format!("Quests   {} active, {} done", active.len(), log.done_count()), gold, TEXT_SCALE);
+            y += 32;
+            if active.is_empty() {
+                renderer.draw_text(x + 8, y, "(none yet - talk to people)", Color::WHITE, TEXT_SCALE);
+            }
+            for i in pause.quests.visible() {
+                let name = qdb.get(active[i]).map_or(active[i], |q| q.name.as_str());
+                let selected = pause.quests.selected() == Some(i);
+                let label = format!("{} {name}", if selected { ">" } else { " " });
+                renderer.draw_text(x + 8, y, &label, if selected { gold } else { Color::WHITE }, TEXT_SCALE);
+                y += LINE_HEIGHT;
+            }
+            if let Some(def) = pause.quests.selected().and_then(|i| active.get(i)).and_then(|id| qdb.get(id)) {
+                let mut dy = (rect.min.y + 12.0) as i32 + 32 + QUEST_ROWS as i32 * LINE_HEIGHT + 8;
+                let max_width = pw - 2.0 * BOX_PADDING;
+                for line in wrap_text(&def.description, max_width, |t| measure_text(t, 1).0 as f32) {
+                    renderer.draw_text(x, dy, &line, Color::new(0.8, 0.8, 0.8, 1.0), 1);
+                    dy += 12;
+                }
+                dy += 4;
+                let progress = log.progress(qdb, &def.id, |item| inventory.count(item));
+                for (o, (have, need)) in def.objectives.iter().zip(progress) {
+                    let color = if have >= need { Color::new(0.5, 1.0, 0.5, 1.0) } else { Color::WHITE };
+                    let line = quests::objective_line(o.kind, &o.target, have, need, db, species);
+                    renderer.draw_text(x + 8, dy, &line, color, 1);
+                    dy += 14;
+                }
+                renderer.draw_text(x, dy + 4, &format!("Reward: {}", quests::reward_text(def, db)), gold, 1);
+            }
+        }
         Screen::Items => {
             let title = format!("Items {}/{}   HP {}/{}", inventory.len(), inventory.capacity(), hero.hp(), hero.max_hp());
             renderer.draw_text(x, y, &title, gold, TEXT_SCALE);
@@ -688,6 +743,7 @@ fn draw_pause(
         Screen::Main => "W/S: choose   E: select   A/D: volume   Tab: close",
         Screen::Items => "W/S: choose   E: use   Tab: back",
         Screen::Skills => "Tab: back",
+        Screen::Quests => "W/S: choose   Tab: back",
     };
     renderer.draw_text(x, (rect.max.y - 14.0) as i32, hint, Color::new(0.6, 0.6, 0.6, 1.0), 1);
 }
@@ -789,6 +845,7 @@ struct RpgGame {
     music_now: Option<Track>,
     music_handle: Option<SoundHandle>,
     gold: Wallet,
+    quests: QuestLog,
     shop: Option<ShopScreen>,
     ranch: Ranch,
     species: SpeciesDb,
@@ -855,6 +912,7 @@ impl RpgGame {
             music_handle: None,
             skill_db,
             gold: Wallet::new(START_GOLD),
+            quests: QuestLog::new(),
             shop: None,
             ranch: Ranch::new(creatures::RANCH_CAPACITY),
             species: creatures::species_db(&items::item_db()),
@@ -961,6 +1019,13 @@ impl RpgGame {
         };
         let mut script = self.area.npcs[i].script.clone();
         self.talk_shop = self.area.npcs[i].shop.clone();
+        // A quest to hand in, offer or remind about comes before the usual talk.
+        let name = self.area.npcs[i].name.clone();
+        let givers = self.area.npcs[i].quests.clone();
+        if let Some(quest_script) = quests::script_for(&name, &givers, &self.assets.quests, &self.quests, &self.inventory, &self.assets.db) {
+            script = quest_script;
+            self.talk_shop = None;
+        }
         // A shopkeeper outside opening hours only says when to come back.
         if let Some(notice) = self.talk_shop.as_deref().and_then(|id| shops::shop(&self.assets.db, id)).and_then(|shop| shop.closed_notice(&self.calendar)) {
             if let Ok(closed) = Script::from_pages(&self.area.npcs[i].name, &notice) {
@@ -989,17 +1054,80 @@ impl RpgGame {
         if confirm {
             talk.advance();
         }
-        for event in talk.take_events() {
+        let events = talk.take_events();
+        let finished = talk.is_finished();
+        for event in events {
             if event == "tip" {
                 self.tips += 1;
+            } else if let Some(id) = event.strip_prefix("quest_start:") {
+                self.accept_quest(id);
+            } else if let Some(id) = event.strip_prefix("quest_done:") {
+                self.complete_quest(id);
             }
         }
-        if talk.is_finished() {
+        if finished {
             self.talk = None;
             if let Some(id) = self.talk_shop.take() {
                 self.open_shop(&id);
             }
         }
+    }
+
+    /// The player accepts quest `id` (from a conversation).
+    fn accept_quest(&mut self, id: &str) {
+        if self.quests.accept(&self.assets.quests, id).is_ok() {
+            let name = self.assets.quests.get(id).map_or(id, |q| q.name.as_str());
+            self.show_toast(format!("Quest started: {name}"));
+            self.play(Sfx::Pickup);
+        }
+    }
+
+    /// Hands in quest `id`: takes what it asks you to bring and gives the
+    /// reward. Does nothing unless the quest is really ready and the bag has
+    /// room (the giver checks both before saying so).
+    fn complete_quest(&mut self, id: &str) {
+        let Some(def) = self.assets.quests.get(id).cloned() else {
+            return;
+        };
+        if !quests::bag_has_room(&def, &self.inventory, &self.assets.db) {
+            return;
+        }
+        let bag = &self.inventory;
+        let Ok(reward) = self.quests.complete(&self.assets.quests, id, |item| bag.count(item)) else {
+            return;
+        };
+        for o in def.objectives.iter().filter(|o| o.kind == ObjectiveKind::Bring) {
+            self.inventory.remove(&o.target, o.count);
+        }
+        let gold = reward.gold.min(self.gold.room());
+        let _ = self.gold.add(gold);
+        for (item, qty) in &reward.items {
+            let _ = self.inventory.add(&self.assets.db, item, *qty);
+        }
+        let levels = self.hero.gain_xp(reward.xp);
+        let mut message = format!("Quest complete: {}!  {}", def.name, quests::reward_text(&def, &self.assets.db));
+        if let Some(level) = levels.last() {
+            message.push_str(&format!("  Level {level}!"));
+        }
+        self.show_toast(message);
+        self.play(Sfx::Victory);
+    }
+
+    /// Something happened that quests may count. Returns a line about any
+    /// quest it moved forward ("First Harvest 2/3"), if there is one.
+    fn record_quest(&mut self, kind: ObjectiveKind, target: &str, count: u32) -> Option<String> {
+        let moved = self.quests.record(&self.assets.quests, kind, target, count);
+        let bag = &self.inventory;
+        let lines: Vec<String> = moved
+            .iter()
+            .filter_map(|id| {
+                let def = self.assets.quests.get(id)?;
+                let progress = self.quests.progress(&self.assets.quests, id, |item| bag.count(item));
+                let (have, need) = progress.iter().fold((0, 0), |(h, n), (a, b)| (h + a, n + b));
+                Some(if have >= need { format!("{}: ready to hand in!", def.name) } else { format!("{} {have}/{need}", def.name) })
+            })
+            .collect();
+        if lines.is_empty() { None } else { Some(lines.join("  ")) }
     }
 
     /// Opens the shop called `id` (the stock depends on today's season).
@@ -1172,6 +1300,8 @@ impl RpgGame {
     /// Starts the next day: crops grow overnight. Returns a line about it.
     fn begin_day(&mut self) -> String {
         self.calendar.sleep();
+        // Wild enemies return overnight, so a quest can always be finished.
+        self.defeated.clear();
         let season = self.calendar.season();
         let report = self.farm.new_day(&self.crops, season);
         let mut line = self.calendar.date_text();
@@ -1344,7 +1474,11 @@ impl RpgGame {
                 self.inventory.add(&self.assets.db, &item, qty).map_err(|e| e.to_string())?;
                 let name = self.assets.db.get(&item).map_or(item.clone(), |d| d.name.clone());
                 let xp = progression::harvest_xp(&self.skill_db, days);
-                Ok(self.with_xp(format!("Harvested {name} x{qty}."), progression::FARMING, xp))
+                let mut message = self.with_xp(format!("Harvested {name} x{qty}."), progression::FARMING, xp);
+                if let Some(line) = self.record_quest(ObjectiveKind::Harvest, &item, 1) {
+                    message.push_str(&format!("  {line}"));
+                }
+                Ok(message)
             }
         }
     }
@@ -1358,12 +1492,13 @@ impl RpgGame {
     }
 
     fn open_pause(&mut self) {
-        self.pause = Some(Pause::new(&self.inventory));
+        self.pause = Some(Pause::new(&self.inventory, self.quests.active().len()));
     }
 
     /// One frame of the pause menu. `back` closes the menu (or leaves the item list).
     fn update_pause(&mut self, confirm: bool, back: bool, up: bool, down: bool) {
         let inventory_len = self.inventory.len();
+        let active_quests = self.quests.active().len();
         let action = {
             let Some(pause) = self.pause.as_mut() else {
                 return;
@@ -1390,8 +1525,13 @@ impl RpgGame {
                                 pause.screen = Screen::Skills;
                                 PauseAction::Nothing
                             }
-                            Some(2) => PauseAction::Save,
-                            Some(3) => PauseAction::Load,
+                            Some(2) => {
+                                pause.screen = Screen::Quests;
+                                pause.quests.set_len(active_quests);
+                                PauseAction::Nothing
+                            }
+                            Some(3) => PauseAction::Save,
+                            Some(4) => PauseAction::Load,
                             Some(VOLUME_ENTRY) => PauseAction::Nothing,
                             Some(TITLE_ENTRY) => PauseAction::Title,
                             _ => PauseAction::Close,
@@ -1401,6 +1541,18 @@ impl RpgGame {
                     }
                 }
                 Screen::Skills => {
+                    if back {
+                        pause.screen = Screen::Main;
+                    }
+                    PauseAction::Nothing
+                }
+                Screen::Quests => {
+                    if up {
+                        pause.quests.prev();
+                    }
+                    if down {
+                        pause.quests.next();
+                    }
                     if back {
                         pause.screen = Screen::Main;
                     }
@@ -1585,6 +1737,7 @@ impl RpgGame {
         self.gold.save_into(&mut data)?;
         self.ranch.save_into(&mut data)?;
         self.volume.save_into(&mut data)?;
+        self.quests.save_into(&mut data)?;
         let mut defeated: Vec<&String> = self.defeated.iter().collect();
         defeated.sort();
         for key in defeated {
@@ -1631,6 +1784,8 @@ impl RpgGame {
 
         // Older saves have no volume: keep the setting the player has now.
         let volume = Volume::load_from(data)?;
+        // Older saves have no quests: an empty log.
+        let quests = QuestLog::load_from(data, &self.assets.quests)?;
 
         let area = load_area(&map, &self.assets, &picked, &defeated).map_err(SaveError)?;
         let body = Self::player_rect_at(pos);
@@ -1651,6 +1806,7 @@ impl RpgGame {
         self.skills = skills;
         self.gold = gold;
         self.ranch = ranch;
+        self.quests = quests;
         if let Some(volume) = volume {
             self.volume = volume;
             self.volume_dirty = true;
@@ -1769,6 +1925,7 @@ impl RpgGame {
         let Some(finish) = finish else {
             return;
         };
+        let mut tamed: Vec<&'static str> = Vec::new();
         if let Some(screen) = self.battle.take() {
             self.hero = screen.hero().clone();
             if finish == Finish::Victory && screen.ally_standing() {
@@ -1779,9 +1936,30 @@ impl RpgGame {
                 if let Err(e) = self.ranch.add(&self.species, kind.id) {
                     eprintln!("could not add a tamed {}: {e}", kind.id);
                 }
+                tamed.push(kind.id);
             }
         }
         let foe = self.battle_foe.take();
+        // Quests count what was tamed, and on a win what was beaten (the
+        // tamed ones don't count as beaten).
+        let mut beaten: Vec<&'static str> = Vec::new();
+        if finish == Finish::Victory {
+            if let Some(f) = foe.as_ref().and_then(|key| self.area.foes.iter().find(|f| &f.key == key)) {
+                beaten = f.kinds.iter().map(|k| k.id).collect();
+                for id in &tamed {
+                    if let Some(at) = beaten.iter().position(|b| b == id) {
+                        beaten.remove(at);
+                    }
+                }
+            }
+        }
+        let mut quest_lines: Vec<String> = Vec::new();
+        for id in &tamed {
+            quest_lines.extend(self.record_quest(ObjectiveKind::Tame, id, 1));
+        }
+        for id in &beaten {
+            quest_lines.extend(self.record_quest(ObjectiveKind::Defeat, id, 1));
+        }
         match finish {
             Finish::Victory => {
                 if let Some(key) = foe {
@@ -1798,6 +1976,9 @@ impl RpgGame {
                 self.flee_cooldown = FLEE_COOLDOWN;
                 self.show_toast("You wake up back in the village".to_string());
             }
+        }
+        if !quest_lines.is_empty() && finish != Finish::Defeat {
+            self.show_toast(quest_lines.join("  "));
         }
     }
 
@@ -2052,7 +2233,7 @@ impl Game for RpgGame {
                 ranch_screen.draw(renderer, &self.species, &self.assets.db, &self.ranch);
             }
             if let Some(pause) = &self.pause {
-                draw_pause(renderer, pause, &self.inventory, &self.assets.db, &self.hero, &self.calendar, &self.skills, &self.skill_db, self.volume, self.muted);
+                draw_pause(renderer, pause, &self.inventory, &self.assets.db, &self.hero, &self.calendar, &self.skills, &self.skill_db, self.volume, self.muted, (&self.assets.quests, &self.quests, &self.species));
             }
             if let Some(battle) = &self.battle {
                 battle.draw(renderer); // covers the whole screen
@@ -2468,6 +2649,7 @@ mod tests {
         game.step(1.0 / 60.0);
         game.open_pause();
         game.update_pause(false, false, false, true); // Skills
+        game.update_pause(false, false, false, true); // Quests
         game.update_pause(false, false, false, true); // Save
         game.update_pause(true, false, false, false);
         assert_eq!(game.pause.as_ref().unwrap().notice, "Game saved.");
@@ -2486,8 +2668,8 @@ mod tests {
         let mut game = game_with_save_file("nofile");
         let before = (game.pos, game.tips);
         game.open_pause();
-        for _ in 0..3 {
-            game.update_pause(false, false, false, true); // Skills, Save, Load
+        for _ in 0..4 {
+            game.update_pause(false, false, false, true); // Skills, Quests, Save, Load
         }
         game.update_pause(true, false, false, false);
         assert!(game.pause.as_ref().unwrap().notice.contains("couldn't read"));
@@ -3439,7 +3621,7 @@ mod tests {
         game.skills.gain(FARMING, 1_000_000).unwrap(); // a maxed skill draws too
         game.update_pause(true, false, false, false);
         let pause = game.pause.as_ref().unwrap();
-        draw_pause(&mut renderer, pause, &game.inventory, &game.assets.db, &game.hero, &game.calendar, &game.skills, &game.skill_db, game.volume, game.muted);
+        draw_pause(&mut renderer, pause, &game.inventory, &game.assets.db, &game.hero, &game.calendar, &game.skills, &game.skill_db, game.volume, game.muted, (&game.assets.quests, &game.quests, &game.species));
     }
 
     /// Moves the pause menu's cursor onto the Volume entry.
@@ -3547,7 +3729,7 @@ mod tests {
         for muted in [false, true] {
             game.muted = muted;
             let pause = game.pause.as_ref().unwrap();
-            draw_pause(&mut renderer, pause, &game.inventory, &game.assets.db, &game.hero, &game.calendar, &game.skills, &game.skill_db, game.volume, game.muted);
+            draw_pause(&mut renderer, pause, &game.inventory, &game.assets.db, &game.hero, &game.calendar, &game.skills, &game.skill_db, game.volume, game.muted, (&game.assets.quests, &game.quests, &game.species));
         }
     }
 
@@ -3612,7 +3794,7 @@ mod tests {
         game.show_title();
         game.update_title(title_keys(true, false)); // new game, slot 1
         game.gold.add(77).unwrap();
-        pause_select(&mut game, 2); // Save
+        pause_select(&mut game, 3); // Save
         assert!(game.save_dir.join(SAVE_SLOTS[0]).exists());
 
         game.gold = Wallet::new(0);
@@ -3678,6 +3860,284 @@ mod tests {
         game.title.as_mut().unwrap().notice = "something went wrong".into();
         draw_title(&mut renderer, game.title.as_ref().unwrap());
         cleanup(&game);
+    }
+
+
+    /// Talks to `name` and clicks through (choosing the first choice, which accepts a quest).
+    fn talk_to(game: &mut RpgGame, name: &str) {
+        game.calendar = Calendar::at(0, 6 * 60);
+        stand_below(game, name);
+        assert!(game.start_talk(800.0), "{name} has something to say");
+        talk_through(game);
+    }
+
+    /// Accepts and finishes `id` outright (no rewards), for tests that need it done.
+    fn finish_quest(game: &mut RpgGame, id: &str) {
+        game.quests.accept(&game.assets.quests, id).unwrap();
+        let def = game.assets.quests.get(id).unwrap().clone();
+        for o in &def.objectives {
+            if o.kind != ObjectiveKind::Bring {
+                game.quests.record(&game.assets.quests, o.kind, &o.target, o.count);
+            }
+        }
+        game.quests.complete(&game.assets.quests, id, |_| 99).unwrap();
+    }
+
+    #[test]
+    fn the_elder_offers_a_quest_and_accepting_starts_it() {
+        let mut game = RpgGame::new();
+        assert!(game.quests.active().is_empty());
+        talk_to(&mut game, "Elder");
+        assert_eq!(game.quests.active(), vec!["slime_trouble"]);
+        assert!(game.toast.as_ref().unwrap().0.contains("Quest started: Slime Trouble"));
+        // Talking again is a reminder: nothing new starts.
+        talk_to(&mut game, "Elder");
+        assert_eq!(game.quests.active(), vec!["slime_trouble"]);
+    }
+
+    #[test]
+    fn declining_leaves_the_quest_on_offer() {
+        let mut game = RpgGame::new();
+        game.calendar = Calendar::at(0, 6 * 60);
+        stand_below(&mut game, "Elder");
+        assert!(game.start_talk(800.0));
+        for _ in 0..200 {
+            if game.talk.is_none() {
+                break;
+            }
+            let talk = game.talk.as_mut().unwrap();
+            if talk.is_complete() && !talk.choices().is_empty() {
+                talk.select_next(); // "Not right now."
+            }
+            game.update_talk(1.0, true, false, false);
+        }
+        assert!(game.quests.active().is_empty());
+        talk_to(&mut game, "Elder"); // offered again, and accepted this time
+        assert_eq!(game.quests.active().len(), 1);
+    }
+
+    #[test]
+    fn handing_in_pays_the_reward_and_the_next_quest_follows() {
+        let mut game = RpgGame::new();
+        talk_to(&mut game, "Elder");
+        game.record_quest(ObjectiveKind::Defeat, "slime", 2);
+        let (gold, potions, xp) = (game.gold.gold(), game.inventory.count("potion"), game.hero.xp());
+        talk_to(&mut game, "Elder"); // hand in
+        assert_eq!(game.gold.gold(), gold + 40);
+        assert_eq!(game.inventory.count("potion"), potions + 2);
+        assert!(game.hero.xp() != xp || game.hero.level() > 1, "experience was paid");
+        assert_eq!(game.quests.done_count(), 1);
+        assert!(game.quests.active().is_empty());
+        talk_to(&mut game, "Elder"); // the next quest is offered
+        assert_eq!(game.quests.active().len(), 1);
+        assert_ne!(game.quests.active()[0], "slime_trouble");
+    }
+
+    #[test]
+    fn a_full_bag_keeps_the_quest_waiting() {
+        let mut game = RpgGame::new();
+        talk_to(&mut game, "Elder");
+        game.record_quest(ObjectiveKind::Defeat, "slime", 2);
+        game.inventory = Inventory::new(1);
+        give(&mut game, "apple", 1);
+        let gold = game.gold.gold();
+        talk_to(&mut game, "Elder");
+        assert_eq!(game.quests.done_count(), 0);
+        assert_eq!(game.gold.gold(), gold, "nothing is paid while the bag is full");
+        game.inventory.remove("apple", 1);
+        talk_to(&mut game, "Elder");
+        assert_eq!(game.quests.done_count(), 1);
+    }
+
+    #[test]
+    fn bring_quests_take_the_items_when_handed_in() {
+        let mut game = RpgGame::new();
+        game.enter("forest", "gate").unwrap();
+        talk_to(&mut game, "Forager");
+        assert_eq!(game.quests.active(), vec!["foragers_basket"]);
+        give(&mut game, "mushroom", 3);
+        give(&mut game, "berry", 2);
+        talk_to(&mut game, "Forager");
+        assert_eq!(game.quests.done_count(), 1);
+        assert_eq!(game.inventory.count("mushroom"), 1, "only what was asked is taken");
+        assert_eq!(game.inventory.count("berry"), 0);
+        assert_eq!(game.inventory.count("treat"), 2);
+    }
+
+    #[test]
+    fn quests_that_are_not_ready_do_not_pay() {
+        let mut game = RpgGame::new();
+        game.enter("forest", "gate").unwrap();
+        talk_to(&mut game, "Forager");
+        give(&mut game, "mushroom", 2); // berries still missing
+        let gold = game.gold.gold();
+        talk_to(&mut game, "Forager");
+        assert_eq!(game.quests.done_count(), 0);
+        assert_eq!(game.gold.gold(), gold);
+        assert_eq!(game.inventory.count("mushroom"), 2);
+    }
+
+    #[test]
+    fn winning_a_battle_counts_toward_a_defeat_quest() {
+        let mut game = RpgGame::new();
+        game.quests.accept(&game.assets.quests, "slime_trouble").unwrap();
+        game.hero.gain_xp(100_000); // strong enough to win
+        game.hero.restore_full();
+        let foe = game.area.foes.iter().position(|f| f.kinds.len() == 1 && f.kinds[0].id == "slime").expect("a lone slime");
+        game.start_battle(foe);
+        for _ in 0..400 {
+            if game.battle.is_none() {
+                break;
+            }
+            press_battle(&mut game, CONFIRM_KEY);
+        }
+        assert!(game.battle.is_none(), "the fight ended");
+        assert!(game.defeated.contains("village/slime1"));
+        let progress = game.quests.progress(&game.assets.quests, "slime_trouble", |_| 0);
+        assert_eq!(progress, vec![(1, 2)]);
+        assert!(game.toast.as_ref().unwrap().0.contains("Slime Trouble 1/2"));
+    }
+
+    #[test]
+    fn taming_counts_toward_a_tame_quest() {
+        let mut tamed_one = false;
+        for seed in 0..40 {
+            let mut game = RpgGame::new();
+            game.rng = Rng::new(seed);
+            finish_quest(&mut game, "slime_trouble");
+            finish_quest(&mut game, "first_harvest");
+            game.quests.accept(&game.assets.quests, "friend_for_the_farm").unwrap();
+            give(&mut game, battle::TREAT, 6);
+            let foe = game.area.foes.iter().position(|f| f.kinds.len() == 1 && f.kinds[0].id == "slime").expect("a lone slime");
+            game.start_battle(foe);
+            for _ in 0..300 {
+                let Some(screen) = game.battle.as_ref() else { break };
+                if screen.phase() == battle::Phase::Menu {
+                    if game.inventory.count(battle::TREAT) == 0 {
+                        break;
+                    }
+                    for _ in 0..3 {
+                        press_battle(&mut game, DOWN_KEY);
+                    }
+                }
+                press_battle(&mut game, CONFIRM_KEY);
+            }
+            if game.ranch.len() == 1 {
+                assert!(game.quests.is_ready(&game.assets.quests, "friend_for_the_farm", |_| 0));
+                tamed_one = true;
+                break;
+            }
+        }
+        assert!(tamed_one, "a slime should be tamed within 40 seeds");
+    }
+
+    #[test]
+    fn harvesting_counts_toward_a_harvest_quest() {
+        let mut game = RpgGame::new();
+        finish_quest(&mut game, "slime_trouble");
+        game.quests.accept(&game.assets.quests, "first_harvest").unwrap();
+        give(&mut game, "turnip_seed", 3);
+        aim_at(&mut game, PLOT);
+        game.select_tool(Tool::Hoe);
+        game.use_tool().unwrap();
+        game.select_tool(Tool::WateringCan);
+        game.use_tool().unwrap();
+        game.select_tool(Tool::Seeds);
+        game.use_tool().unwrap();
+        game.begin_day();
+        grow(&mut game, 3);
+        game.select_tool(Tool::Hand);
+        let message = game.use_tool().unwrap();
+        assert!(message.contains("First Harvest 1/3"), "{message}");
+        assert_eq!(game.quests.progress(&game.assets.quests, "first_harvest", |_| 0), vec![(1, 3)]);
+    }
+
+    #[test]
+    fn the_quest_page_lists_active_quests() {
+        let mut game = RpgGame::new();
+        let mut renderer = Renderer::new(800, 600);
+        pause_select(&mut game, 2); // Quests (empty)
+        assert_eq!(game.pause.as_ref().unwrap().screen, Screen::Quests);
+        let draw = |game: &RpgGame, renderer: &mut Renderer| {
+            let pause = game.pause.as_ref().unwrap();
+            draw_pause(renderer, pause, &game.inventory, &game.assets.db, &game.hero, &game.calendar, &game.skills, &game.skill_db, game.volume, game.muted, (&game.assets.quests, &game.quests, &game.species));
+        };
+        draw(&game, &mut renderer);
+        game.update_pause(false, true, false, false); // back
+        game.quests.accept(&game.assets.quests, "slime_trouble").unwrap();
+        game.pause = None;
+        pause_select(&mut game, 2);
+        assert_eq!(game.pause.as_ref().unwrap().quests.len(), 1);
+        draw(&game, &mut renderer);
+        game.update_pause(false, true, false, false);
+        assert_eq!(game.pause.as_ref().unwrap().screen, Screen::Main);
+    }
+
+    #[test]
+    fn the_quest_log_survives_a_save_and_old_saves_start_empty() {
+        let mut game = game_with_save_file("quests");
+        finish_quest(&mut game, "slime_trouble");
+        game.quests.accept(&game.assets.quests, "first_harvest").unwrap();
+        game.quests.record(&game.assets.quests, ObjectiveKind::Harvest, "turnip", 2);
+        game.save_game(&game.save_path.clone()).unwrap();
+        let mut fresh = RpgGame::new();
+        fresh.load_game(&game.save_path).unwrap();
+        assert_eq!(fresh.quests, game.quests);
+
+        let text: String = game.to_save().unwrap().to_text().lines().filter(|l| !l.starts_with("quest.")).collect::<Vec<_>>().join("\n");
+        let old = SaveData::from_text(&(text + "\n")).unwrap();
+        fresh.apply_save(&old).unwrap();
+        assert_eq!(fresh.quests, QuestLog::new());
+        cleanup(&game);
+    }
+
+    #[test]
+    fn a_damaged_quest_save_is_refused_and_changes_nothing() {
+        let mut game = RpgGame::new();
+        let mut data = game.to_save().unwrap();
+        data.set("quest.slime_trouble", "active:99").unwrap();
+        finish_quest(&mut game, "slime_trouble");
+        let before = game.quests.clone();
+        assert!(game.apply_save(&data).is_err());
+        assert_eq!(game.quests, before);
+        data.set("quest.slime_trouble", "done").unwrap();
+        data.set("quest.nonsense", "done").unwrap();
+        assert!(game.apply_save(&data).is_err());
+    }
+
+    #[test]
+    fn wild_enemies_come_back_after_a_night_so_quests_can_always_be_finished() {
+        let mut game = RpgGame::new();
+        game.defeated.insert("village/slime1".to_string());
+        game.begin_day();
+        assert!(game.defeated.is_empty());
+        game.enter("village", "start").unwrap();
+        assert!(game.area.foes.iter().any(|f| f.key == "village/slime1"));
+    }
+
+    #[test]
+    fn every_quest_giver_in_the_maps_names_real_quests() {
+        let game = RpgGame::new();
+        let mut givers = 0;
+        for map in MAPS {
+            let area = load(map.0, &game.assets).unwrap();
+            for npc in &area.npcs {
+                for q in &npc.quests {
+                    assert!(game.assets.quests.get(q).is_some(), "{} gives '{q}'", npc.name);
+                    givers += 1;
+                }
+            }
+        }
+        assert!(givers >= 5, "every bundled quest has a giver");
+        let mut npc_quests: Vec<String> = Vec::new();
+        for map in MAPS {
+            for npc in load(map.0, &game.assets).unwrap().npcs {
+                npc_quests.extend(npc.quests);
+            }
+        }
+        for q in game.assets.quests.iter() {
+            assert!(npc_quests.contains(&q.id), "nobody gives '{}'", q.id);
+        }
     }
 
     #[test]

@@ -33,6 +33,7 @@ use crate::calendar::{Season, Weekday};
 use crate::combat::{Ability, AbilityKind};
 use crate::farm::{CropDb, CropDef};
 use crate::inventory::{ItemDb, ItemDef};
+use crate::quests::{Kind, QuestDb, QuestDef};
 use crate::skills::{SkillDb, SkillDef};
 use crate::shop::{Hours, Listing, Shop};
 use crate::creature::{SpeciesDb, SpeciesDef};
@@ -459,6 +460,48 @@ pub fn parse_skills(text: &str) -> Result<SkillDb> {
     SkillDb::new(defs).map_err(|e| ContentError(format!("{file}: {e}")))
 }
 
+/// Quests: `{ "quests": [ {id, name, description, offer, progress, done, requires?,
+/// objectives: [ {kind, target, count?} ], reward?: {gold?, xp?, items?: [ {item, qty?} ]}} ] }`
+/// where `kind` is `defeat`, `harvest`, `tame` or `bring`. Targets are not
+/// checked here (the game checks them against its own lists).
+pub fn parse_quests(text: &str) -> Result<QuestDb> {
+    let file = "quests.json";
+    let root = parse_json(file, text)?;
+    let mut defs = Vec::new();
+    for (i, v) in root_list(file, &root, "quests")?.iter().enumerate() {
+        let place = format!("{file}, quest {}", i + 1);
+        let o = Obj::new(v, place.clone(), &["id", "name", "description", "offer", "progress", "done", "requires", "objectives", "reward"])?;
+        let id = o.str("id")?;
+        let o = Obj { value: o.value, place: format!("{place} '{id}'") };
+        let mut def = QuestDef::new(&id, &o.str("name")?).with_text(&o.str("description")?, &o.str("offer")?, &o.str("progress")?, &o.str("done")?);
+        if let Some(r) = o.value.get("requires") {
+            let r = r.as_str().ok_or_else(|| ContentError(format!("{}: 'requires' must be a quest id", o.place)))?;
+            def = def.requiring(r);
+        }
+        for (j, ov) in o.array("objectives")?.iter().enumerate() {
+            let oo = Obj::new(ov, format!("{}, objective {}", o.place, j + 1), &["kind", "target", "count"])?;
+            let kind_name = oo.str("kind")?;
+            let kind = Kind::from_name(&kind_name)
+                .ok_or_else(|| ContentError(format!("{}: '{kind_name}' is not an objective kind (defeat, harvest, tame, bring)", oo.place)))?;
+            def = def.objective(kind, &oo.str("target")?, oo.u32("count", Some(1))?);
+        }
+        if let Some(r) = o.value.get("reward") {
+            let ro = Obj::new(r, format!("{}, reward", o.place), &["gold", "xp", "items"])?;
+            let mut items = Vec::new();
+            if ro.value.get("items").is_some() {
+                for (j, iv) in ro.array("items")?.iter().enumerate() {
+                    let io = Obj::new(iv, format!("{}, item {}", ro.place, j + 1), &["item", "qty"])?;
+                    items.push((io.str("item")?, io.u32("qty", Some(1))?));
+                }
+            }
+            let items: Vec<(&str, u32)> = items.iter().map(|(i, n)| (i.as_str(), *n)).collect();
+            def = def.reward(ro.u32("gold", Some(0))?, ro.u32("xp", Some(0))?, &items);
+        }
+        defs.push(def);
+    }
+    QuestDb::new(defs).map_err(|e| ContentError(format!("{file}: {e}")))
+}
+
 /// Shops: `{ "shops": [ {id, name, listings: [ {item, price, seasons?} ], hours?} ] }`,
 /// where `hours` is `{open, close, closed?}` (24-hour times, weekday names).
 /// Listed items are checked against `items`.
@@ -758,5 +801,41 @@ mod tests {
         assert!(bad(r#""palette""#, r#""colours""#).contains("unknown field 'colours'"));
         let mixed = ENEMIES.replace(r#"["....", "....", "..k.", "...."]"#, r#"["..", ".k"]"#);
         assert!(err(parse_enemies(&mixed)).contains("same size"));
+    }
+
+    const QUESTS: &str = r#"{ "quests": [
+        { "id": "slimes", "name": "Slimes", "description": "d", "offer": "o", "progress": "p", "done": "x",
+          "objectives": [ { "kind": "defeat", "target": "slime", "count": 3 } ],
+          "reward": { "gold": 40, "xp": 15, "items": [ { "item": "potion", "qty": 2 } ] } },
+        { "id": "herbs", "name": "Herbs", "description": "d", "offer": "o", "progress": "p", "done": "x",
+          "requires": "slimes", "objectives": [ { "kind": "bring", "target": "mushroom" } ] }
+    ] }"#;
+
+    #[test]
+    fn quests_are_read_with_objectives_and_rewards() {
+        let db = parse_quests(QUESTS).unwrap();
+        assert_eq!(db.len(), 2);
+        let q = db.get("slimes").unwrap();
+        assert_eq!((q.objectives[0].kind, q.objectives[0].count), (Kind::Defeat, 3));
+        assert_eq!((q.reward.gold, q.reward.xp), (40, 15));
+        assert_eq!(q.reward.items, vec![("potion".to_string(), 2)]);
+        let h = db.get("herbs").unwrap();
+        assert_eq!(h.requires.as_deref(), Some("slimes"));
+        assert_eq!(h.objectives[0].count, 1, "count defaults to 1");
+        assert_eq!(h.reward, Default::default());
+    }
+
+    #[test]
+    fn bad_quest_files_say_where() {
+        let bad = |from: &str, to: &str| match parse_quests(&QUESTS.replace(from, to)) {
+            Ok(_) => panic!("should fail: {to}"),
+            Err(e) => e.0,
+        };
+        assert!(bad(r#""kind": "defeat""#, r#""kind": "dance""#).contains("not an objective kind"));
+        assert!(bad(r#""count": 3"#, r#""count": 0"#).contains("count of 0"));
+        assert!(bad(r#""gold": 40"#, r#""golds": 40"#).contains("unknown field 'golds'"));
+        assert!(bad(r#""requires": "slimes""#, r#""requires": "nope""#).contains("nope"));
+        assert!(bad(r#""name": "Herbs""#, r#""name": 5"#).contains("'name' must be text"));
+        assert!(parse_quests("{}").is_err());
     }
 }
