@@ -1,0 +1,60 @@
+{
+  "quests": [
+    {
+      "id": "slime_trouble",
+      "name": "Slime Trouble",
+      "description": "The Elder wants the slimes around the village cleared out.",
+      "offer": "Slimes have been creeping into the village and trampling the gardens.\n\nCould you beat back two of them? Take this as thanks if you do.",
+      "progress": "Two slimes, remember? They are still out there in the fields.",
+      "done": "Wonderful, the gardens are safe again!\n\nHere is your reward. You have earned it.",
+      "objectives": [ { "kind": "defeat", "target": "slime", "count": 2 } ],
+      "reward": { "gold": 40, "xp": 15, "items": [ { "item": "potion", "qty": 2 } ] }
+    },
+    {
+      "id": "first_harvest",
+      "name": "First Harvest",
+      "description": "Grow and harvest three crops of any kind.",
+      "offer": "A village runs on what it grows.\n\nPlant something, look after it, and bring in three harvests. Any crop will do.",
+      "progress": "Have your crops come up yet? Three harvests, any crop.",
+      "done": "A fine harvest! You have the hands of a farmer.\n\nTake these seeds and plant something new.",
+      "requires": "slime_trouble",
+      "objectives": [ { "kind": "harvest", "target": "*", "count": 3 } ],
+      "reward": { "gold": 50, "xp": 10, "items": [ { "item": "tomato_seed", "qty": 3 } ] }
+    },
+    {
+      "id": "forest_patrol",
+      "name": "Forest Patrol",
+      "description": "Drive off three shroomlings in the forest.",
+      "offer": "The forest road is overrun with shroomlings.\n\nIt lies east of the village. Drive off three of them and the foragers can work in peace.",
+      "progress": "The shroomlings are still about. Three of them, in the forest.",
+      "done": "The road is clear again, thank you!\n\nThese treats might help if you ever want to tame one of them.",
+      "requires": "slime_trouble",
+      "objectives": [ { "kind": "defeat", "target": "shroomling", "count": 3 } ],
+      "reward": { "gold": 70, "xp": 25, "items": [ { "item": "treat", "qty": 2 } ] }
+    },
+    {
+      "id": "friend_for_the_farm",
+      "name": "A Friend for the Farm",
+      "description": "Tame any creature and bring it home to the barn.",
+      "offer": "A farm is lonely without animals.\n\nTame a creature with a treat and give it a home in your barn.",
+      "progress": "No new friend yet? Use a treat on a wild creature in battle.",
+      "done": "What a fine companion!\n\nLook after it well. Here is something for its dinner.",
+      "requires": "first_harvest",
+      "objectives": [ { "kind": "tame", "target": "*", "count": 1 } ],
+      "reward": { "gold": 100, "xp": 40, "items": [ { "item": "treat", "qty": 3 } ] }
+    },
+    {
+      "id": "foragers_basket",
+      "name": "The Forager's Basket",
+      "description": "Gather two mushrooms and two berries for the Forager.",
+      "offer": "My basket is nearly empty and my legs are tired.\n\nCould you gather two mushrooms and two berries from the woods?",
+      "progress": "Two mushrooms and two berries, if you please.",
+      "done": "Fresh and lovely, thank you!\n\nHere is something for your trouble.",
+      "objectives": [
+        { "kind": "bring", "target": "mushroom", "count": 2 },
+        { "kind": "bring", "target": "berry", "count": 2 }
+      ],
+      "reward": { "gold": 30, "xp": 10, "items": [ { "item": "treat", "qty": 2 } ] }
+    }
+  ]
+}

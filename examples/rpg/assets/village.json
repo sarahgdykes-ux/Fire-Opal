@@ -281,6 +281,11 @@
      "visible": true,
      "properties": [
       {
+       "name": "quests",
+       "type": "string",
+       "value": "slime_trouble,first_harvest,forest_patrol,friend_for_the_farm"
+      },
+      {
        "name": "text",
        "type": "string",
        "value": "Welcome to Fire Opal village, traveller.\n\nThe cabin up north belongs to an old hermit. He gives odd advice, but it is free.\n\nWalk into his door to go inside."
