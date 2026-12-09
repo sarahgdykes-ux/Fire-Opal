@@ -33,6 +33,7 @@ mod items;
 mod music;
 mod progression;
 mod quests;
+mod chest_screen;
 mod ranch_screen;
 mod shop_screen;
 mod sfx;
@@ -41,6 +42,7 @@ mod shops;
 use battle::{BattleScreen, Finish, Keys};
 use enemies::EnemyKind;
 use farming::Tool;
+use chest_screen::ChestScreen;
 use ranch_screen::RanchScreen;
 use music::Track;
 use sfx::Sfx;
@@ -332,6 +334,7 @@ struct Area {
     barns: Vec<Rect>,  // solid; stand in front and press E to visit the ranch
     doors: Vec<Door>,  // locked doors still shut; solid, press E with the key
     stairs: Vec<Rect>, // just decoration, drawn over a warp
+    chests: Vec<Rect>, // solid; stand in front and press E to use the storage chest
 }
 
 /// The conversation for an NPC: a code-defined branching script if its `script`
@@ -535,7 +538,14 @@ fn load_area(
         doors.push(Door { key, item: item.to_string(), rect: prop.rect });
     }
     let stairs = objects.props_of("stairs").map(|p| p.rect).collect();
-    Ok(Area { name: name.to_string(), map, objects, trees, trunks, npcs, pickups, foes, fields, beds, barns, doors, stairs })
+    let mut chests = Vec::new();
+    for prop in objects.props_of("chest") {
+        if prop.rect.size().x <= 0.0 || prop.rect.size().y <= 0.0 {
+            return Err(format!("{name}: chest '{}' needs a box, not a point", prop.name));
+        }
+        chests.push(prop.rect);
+    }
+    Ok(Area { name: name.to_string(), map, objects, trees, trunks, npcs, pickups, foes, fields, beds, barns, doors, stairs, chests })
 }
 
 /// The dialogue's wrapping for a window `window_width` pixels wide.
@@ -927,6 +937,9 @@ struct RpgGame {
     species: SpeciesDb,
     ranch_screen: Option<RanchScreen>,
     prompt_barn: bool,
+    chest: Inventory, // the storage chest's contents, shared by every chest
+    chest_screen: Option<ChestScreen>,
+    prompt_chest: bool,
     trail: VecDeque<Vec2>, // where the hero has been, for the companion to follow
     follower: Vec2,        // the companion's body centre in the world
     talk_shop: Option<String>, // the shop to open once the current conversation ends
@@ -996,6 +1009,9 @@ impl RpgGame {
             species: creatures::species_db(&items::item_db()),
             ranch_screen: None,
             prompt_barn: false,
+            chest: Inventory::new(chest_screen::CHEST_SLOTS),
+            chest_screen: None,
+            prompt_chest: false,
             trail: VecDeque::new(),
             follower: pos,
             talk_shop: None,
@@ -1017,6 +1033,7 @@ impl RpgGame {
             || area.beds.iter().any(|b| b.intersects(rect))
             || area.barns.iter().any(|b| b.intersects(rect))
             || area.doors.iter().any(|d| d.rect.intersects(rect))
+            || area.chests.iter().any(|c| c.intersects(rect))
     }
 
     /// Switches to map `map` and puts the player at its spawn `spawn`. If the
@@ -1055,6 +1072,30 @@ impl RpgGame {
         }
         self.ranch_screen = Some(RanchScreen::new(&self.ranch));
         true
+    }
+
+    /// The storage chest the player is facing and close enough to use.
+    fn chest_in_front(&self) -> Option<usize> {
+        find_interaction(Self::player_rect_at(self.pos), self.mover.facing(), TALK_REACH, &self.area.chests)
+    }
+
+    /// Opens the chest when facing it. Returns whether it did.
+    fn try_open_chest(&mut self) -> bool {
+        if self.chest_in_front().is_none() {
+            return false;
+        }
+        self.chest_screen = Some(ChestScreen::new(&self.inventory, &self.chest));
+        true
+    }
+
+    /// One frame of the chest screen. Closes it when the player leaves.
+    fn update_chest(&mut self, keys: chest_screen::Keys) {
+        let Some(screen) = self.chest_screen.as_mut() else {
+            return;
+        };
+        if screen.update(keys, &self.assets.db, &mut self.inventory, &mut self.chest) {
+            self.chest_screen = None;
+        }
     }
 
     /// Puts the companion right beside the hero (after a warp, a load or a change of companion).
@@ -1389,7 +1430,7 @@ impl RpgGame {
 
     /// Whether the game clock is running (it stops for conversations, menus and battles).
     fn time_flows(&self) -> bool {
-        self.title.is_none() && self.talk.is_none() && self.pause.is_none() && self.battle.is_none() && self.shop.is_none() && self.ranch_screen.is_none()
+        self.title.is_none() && self.talk.is_none() && self.pause.is_none() && self.battle.is_none() && self.shop.is_none() && self.ranch_screen.is_none() && self.chest_screen.is_none()
     }
 
     /// Lets `dt` seconds of real time pass. Reaching bedtime makes the hero pass out.
@@ -1891,6 +1932,7 @@ impl RpgGame {
         data.set("facing", self.mover.facing().name())?;
         data.set("tips", self.tips)?;
         self.inventory.save_into(&mut data)?;
+        self.chest.save_under(&mut data, "chest")?;
         self.hero.save_into(&mut data)?;
         self.calendar.save_into(&mut data)?;
         self.farm.save_into(&mut data)?;
@@ -1927,6 +1969,12 @@ impl RpgGame {
             .ok_or_else(|| SaveError("'facing' is not a direction".into()))?;
         let tips = data.require_u32("tips")?;
         let inventory = Inventory::load_from(data, &self.assets.db)?;
+        // Older saves have no chest: an empty one.
+        let chest = if data.get("chest.size").is_some() {
+            Inventory::load_under(data, &self.assets.db, "chest")?
+        } else {
+            Inventory::new(chest_screen::CHEST_SLOTS)
+        };
         let picked: HashSet<String> =
             data.keys_with_prefix("picked.").map(|k| k["picked.".len()..].to_string()).collect();
         // Older saves have no opened doors.
@@ -1975,6 +2023,7 @@ impl RpgGame {
         self.mover = TopDownMover::new(WALK_SPEED).with_facing(facing);
         self.tips = tips;
         self.inventory = inventory;
+        self.chest = chest;
         self.picked = picked;
         self.opened = opened;
         self.hero = hero;
@@ -1992,6 +2041,8 @@ impl RpgGame {
         self.reset_follower();
         self.ranch_screen = None;
         self.prompt_barn = false;
+        self.chest_screen = None;
+        self.prompt_chest = false;
         self.shop = None;
         self.talk_shop = None;
         self.prompt_bed = false;
@@ -2021,7 +2072,7 @@ impl RpgGame {
     /// player is standing on one.
     fn step(&mut self, dt: f32) {
         self.prev_pos = self.pos;
-        let frozen = self.title.is_some() || self.talk.is_some() || self.pause.is_some() || self.battle.is_some() || self.shop.is_some() || self.ranch_screen.is_some();
+        let frozen = self.title.is_some() || self.talk.is_some() || self.pause.is_some() || self.battle.is_some() || self.shop.is_some() || self.ranch_screen.is_some() || self.chest_screen.is_some();
         let input = if frozen { Vec2::ZERO } else { self.input };
         let motion = self.mover.steer(input) * dt;
 
@@ -2251,6 +2302,16 @@ impl Game for RpgGame {
             });
         } else if self.ranch_screen.is_some() {
             self.update_ranch(ranch_screen::Keys { confirm, collect: use_key, release: keyboard.is_just_pressed(KeyCode::R), companion: keyboard.is_just_pressed(KeyCode::C), back, up, down });
+        } else if self.chest_screen.is_some() {
+            let pressed = |keys: [KeyCode; 3]| keys.iter().any(|k| keyboard.is_just_pressed(*k));
+            self.update_chest(chest_screen::Keys {
+                confirm,
+                one: use_key,
+                switch: pressed([KeyCode::A, KeyCode::D, KeyCode::Left]) || keyboard.is_just_pressed(KeyCode::Right),
+                back,
+                up,
+                down,
+            });
         } else if self.pause.is_some() {
             self.update_pause(confirm, back, up, down);
             let pressed = |keys: [KeyCode; 2]| keys.iter().any(|k| keyboard.is_just_pressed(*k));
@@ -2263,7 +2324,7 @@ impl Game for RpgGame {
         } else if menu_key {
             self.open_pause();
         } else {
-            if confirm && !self.start_talk(window_width) && !self.try_open_barn() && !self.try_unlock_door() {
+            if confirm && !self.start_talk(window_width) && !self.try_open_barn() && !self.try_open_chest() && !self.try_unlock_door() {
                 self.try_sleep();
             }
             if let Some(tool) = picked_tool {
@@ -2281,6 +2342,7 @@ impl Game for RpgGame {
         self.prompt_npc = if free { self.npc_in_front() } else { None };
         self.prompt_bed = free && self.bed_in_front().is_some();
         self.prompt_barn = free && self.barn_in_front().is_some();
+        self.prompt_chest = free && self.chest_in_front().is_some();
         if let Some(toast) = self.toast.as_mut() {
             toast.1 -= dt;
         }
@@ -2325,6 +2387,9 @@ impl Game for RpgGame {
             for barn in &self.area.barns {
                 farming::draw_barn(renderer, camera, *barn);
             }
+            for chest in &self.area.chests {
+                farming::draw_chest(renderer, camera, *chest);
+            }
             for stairs in &self.area.stairs {
                 farming::draw_stairs(renderer, camera, *stairs);
             }
@@ -2368,6 +2433,15 @@ impl Game for RpgGame {
                 if let Some(door) = self.door_in_front().map(|i| self.area.doors[i].rect) {
                     let screen = camera.world_to_screen(Vec2::new(door.center().x, door.min.y - 8.0));
                     let label = "[E] unlock";
+                    let half_width = measure_text(label, 1).0 as i32 / 2;
+                    renderer.draw_text(screen.x as i32 - half_width, screen.y as i32, label, Color::WHITE, 1);
+                }
+            }
+
+            if self.prompt_chest {
+                if let Some(chest) = self.area.chests.first() {
+                    let screen = camera.world_to_screen(Vec2::new(chest.center().x, chest.min.y - 8.0));
+                    let label = "[E] storage";
                     let half_width = measure_text(label, 1).0 as i32 / 2;
                     renderer.draw_text(screen.x as i32 - half_width, screen.y as i32, label, Color::WHITE, 1);
                 }
@@ -2424,6 +2498,9 @@ impl Game for RpgGame {
             }
             if let Some(ranch_screen) = &self.ranch_screen {
                 ranch_screen.draw(renderer, &self.species, &self.assets.db, &self.ranch);
+            }
+            if let Some(chest_screen) = &self.chest_screen {
+                chest_screen.draw(renderer, &self.assets.db, &self.inventory, &self.chest);
             }
             if let Some(pause) = &self.pause {
                 draw_pause(renderer, pause, &self.inventory, &self.assets.db, &self.hero, &self.calendar, &self.skills, &self.skill_db, self.volume, self.muted, (&self.assets.quests, &self.quests, &self.species), &self.equipment);
@@ -3197,6 +3274,54 @@ mod tests {
         settle(&mut game, Vec2::new(0.0, 0.0), 30);
         assert_eq!(game.area.name, "hollow2", "arriving does not warp straight back");
         assert_eq!(game.music_change().flatten(), Some(Track::Hollow));
+    }
+
+    /// Puts the player in the cabin, just south of the storage chest and facing it.
+    fn stand_at_chest(game: &mut RpgGame) {
+        game.enter("cabin", "door").unwrap();
+        let chest = game.area.chests[0];
+        game.pos = Vec2::new(chest.center().x, chest.max.y + PLAYER_BOX / 2.0 + 4.0);
+        game.prev_pos = game.pos;
+        game.mover = TopDownMover::new(WALK_SPEED).with_facing(Direction::Up);
+    }
+
+    #[test]
+    fn the_cabin_chest_opens_stores_items_and_closes() {
+        let db = items::item_db();
+        let mut game = RpgGame::new();
+        game.inventory.add(&db, "apple", 3).unwrap();
+        stand_at_chest(&mut game);
+        assert!(game.hits_obstacle(game.area.chests[0]), "the chest is solid");
+        assert!(game.chest_in_front().is_some());
+        assert!(game.try_open_chest());
+        assert!(game.chest_screen.is_some() && !game.time_flows());
+        game.update_chest(chest_screen::Keys { confirm: true, ..Default::default() });
+        assert_eq!((game.inventory.count("apple"), game.chest.count("apple")), (0, 3));
+        game.update_chest(chest_screen::Keys { back: true, ..Default::default() });
+        assert!(game.chest_screen.is_none() && game.time_flows());
+        game.pos = Vec2::new(game.pos.x, game.pos.y + 200.0);
+        assert!(!game.try_open_chest(), "nowhere near the chest");
+    }
+
+    #[test]
+    fn the_chest_keeps_its_items_through_a_save_and_old_saves_have_an_empty_one() {
+        let db = items::item_db();
+        let mut game = game_with_save_file("chest");
+        game.chest.add(&db, "potion", 4).unwrap();
+        game.chest.add(&db, "old_key", 1).unwrap();
+        game.save_game(&game.save_path.clone()).unwrap();
+        let mut fresh = RpgGame::new();
+        fresh.load_game(&game.save_path).unwrap();
+        assert_eq!(fresh.chest, game.chest);
+        assert_eq!(fresh.chest.count("potion"), 4);
+        // A save from before chests existed loads with an empty chest.
+        let text: String = std::fs::read_to_string(&game.save_path).unwrap().lines().filter(|l| !l.starts_with("chest.")).map(|l| format!("{l}\n")).collect();
+        std::fs::write(&game.save_path, text).unwrap();
+        let mut old = RpgGame::new();
+        old.chest.add(&db, "apple", 1).unwrap();
+        old.load_game(&game.save_path).unwrap();
+        assert!(old.chest.is_empty());
+        cleanup(&game);
     }
 
     #[test]
