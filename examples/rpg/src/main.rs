@@ -7,6 +7,9 @@
 //! and calendar, crops that grow while you sleep, and a bed. Edit the maps in
 //! the Tiled editor.
 
+// Release builds on Windows open no console window.
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
 use std::collections::{HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;

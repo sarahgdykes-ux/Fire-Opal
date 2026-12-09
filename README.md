@@ -357,6 +357,12 @@ cargo clean
 cargo build --package platformer --jobs 1
 ```
 
+### Windows build of the RPG
+
+For a fast, shareable build: `cargo build --release -p rpg` makes `target\release\rpg.exe` (no console window; the maps and data are inside the exe, so it runs on its own). Saves and `settings.txt` go in the folder you run it from. The game draws every pixel on the CPU, so use the release build for play: the debug build can run at a fraction of the speed.
+
+To get a zip without building locally, the **Windows build** workflow (`.github/workflows/windows-build.yml`) runs the tests, builds, and zips `FireOpal.exe` with `dist-readme.txt`. Start it from the Actions tab (Run workflow) and download the `FireOpal-windows` artifact, or push a tag such as `git tag v0.1.0 && git push origin v0.1.0` to also publish a GitHub release with the zip attached.
+
 ## Current Status
 
 The engine is functionally complete with:
