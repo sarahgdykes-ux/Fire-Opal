@@ -2676,9 +2676,6 @@ impl Game for RpgGame {
             if let Some(ranch_screen) = &self.ranch_screen {
                 ranch_screen.draw(renderer, &self.species, &self.assets.db, &self.ranch);
             }
-            if let Some(screen) = &self.controls_screen {
-                screen.draw(renderer, &self.controls);
-            }
             if let Some(craft_screen) = &self.craft_screen {
                 craft_screen.draw(renderer, &self.assets.recipes, &self.assets.db, &self.inventory);
             }
@@ -2687,6 +2684,9 @@ impl Game for RpgGame {
             }
             if let Some(pause) = &self.pause {
                 draw_pause(renderer, pause, &self.inventory, &self.assets.db, &self.hero, &self.calendar, &self.skills, &self.skill_db, self.volume, self.muted, (&self.assets.quests, &self.quests, &self.species), &self.equipment);
+            }
+            if let Some(screen) = &self.controls_screen {
+                screen.draw(renderer, &self.controls);
             }
             if let Some(battle) = &self.battle {
                 battle.draw(renderer); // covers the whole screen
