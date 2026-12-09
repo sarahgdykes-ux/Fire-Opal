@@ -235,6 +235,16 @@ impl Farm {
         Ok(())
     }
 
+    /// Waters all tilled soil that is still dry (rain does this). Returns how many plots it watered.
+    pub fn water_all(&mut self) -> usize {
+        let mut count = 0;
+        for plot in self.plots.values_mut().filter(|p| !p.watered) {
+            plot.watered = true;
+            count += 1;
+        }
+        count
+    }
+
     /// Plants `crop_id` at `tile` in `season`. Nothing changes if it is refused.
     pub fn plant(&mut self, db: &CropDb, map: &str, tile: (i32, i32), crop_id: &str, season: Season) -> Result<(), FarmError> {
         let Some(def) = db.get(crop_id) else {
@@ -661,5 +671,21 @@ mod tests {
             data.set(key, value).unwrap();
             assert!(Farm::load_from(&data, &db).is_err(), "{key}={value}");
         }
+    }
+
+    #[test]
+    fn rain_waters_every_dry_plot_and_the_next_night_dries_them_again() {
+        let db = CropDb::new(vec![CropDef::new("turnip", "Turnip", "turnip_seed", "turnip", 2, &[Season::Spring])]).unwrap();
+        let mut farm = Farm::new();
+        farm.till("village", (1, 1)).unwrap();
+        farm.till("village", (2, 1)).unwrap();
+        farm.plant(&db, "village", (1, 1), "turnip", Season::Spring).unwrap();
+        farm.water("village", (2, 1)).unwrap();
+        assert_eq!(farm.water_all(), 1, "only the dry plot needed it");
+        assert!(farm.plot("village", (1, 1)).unwrap().watered && farm.plot("village", (2, 1)).unwrap().watered);
+        assert_eq!(farm.water_all(), 0);
+        farm.new_day(&db, Season::Spring);
+        assert_eq!(farm.plot("village", (1, 1)).unwrap().crop.as_ref().unwrap().age, 1, "the rained-on crop grew");
+        assert!(!farm.plot("village", (1, 1)).unwrap().watered);
     }
 }
