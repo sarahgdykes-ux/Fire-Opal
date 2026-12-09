@@ -21,7 +21,7 @@ use engine_input::KeyCode;
 use engine_rpg::{
     find_interaction, wrap_text, y_sort, Calendar, Conversation, CropDb, Direction, Farm, Hero,
     Inventory, ItemDb, ListMenu, MapObjects, Node, Rng, SaveData, SaveError, Script, SkillDb,
-    Ranch, Skills, SpeciesDb, TopDownMover, Volume, Wallet,
+    Ranch, Skills, SlotState, SpeciesDb, TitleAction, TitleKeys, TitleMode, TitleScreen, TopDownMover, Volume, Wallet,
 };
 use engine_tiled::{Properties, TiledMap};
 
@@ -74,11 +74,15 @@ const BOX_MARGIN: f32 = 20.0;
 const BOX_HEIGHT: f32 = 170.0;
 const BOX_PADDING: f32 = 16.0;
 const INVENTORY_SLOTS: usize = 8;
-const SAVE_PATH: &str = "savegame.txt";
+/// The save files, one per slot. The first is the single save file older
+/// versions of the game used, so existing saves show up in slot 1.
+const SAVE_SLOTS: [&str; 3] = ["savegame.txt", "savegame2.txt", "savegame3.txt"];
 const ITEM_ROWS: usize = 6; // item rows visible in the menu at once
 const PICKUP_SIZE: f32 = 24.0; // world units; walk over it to pick it up
 const TOAST_SECONDS: f32 = 2.5;
-const PAUSE_ENTRIES: [&str; 6] = ["Items", "Skills", "Save", "Load", "Volume", "Close"];
+const PAUSE_ENTRIES: [&str; 7] = ["Items", "Skills", "Save", "Load", "Volume", "Title", "Close"];
+/// The entry that goes back to the title screen.
+const TITLE_ENTRY: usize = 5;
 /// Which pause-menu entry is the volume slider.
 const VOLUME_ENTRY: usize = 4;
 const START_MAP: &str = "village";
@@ -560,6 +564,8 @@ enum PauseAction {
     Close,
     Save,
     Load,
+    /// Back to the title screen.
+    Title,
     /// Use the item in this bag slot.
     Use(usize),
 }
@@ -686,6 +692,55 @@ fn draw_pause(
     renderer.draw_text(x, (rect.max.y - 14.0) as i32, hint, Color::new(0.6, 0.6, 0.6, 1.0), 1);
 }
 
+/// The title screen: the game's name, the save slots, and the choices under
+/// the slot being looked at.
+fn draw_title(renderer: &mut Renderer, title: &TitleScreen) {
+    let (w, h) = (renderer.width() as f32, renderer.height() as f32);
+    renderer.fill_rect(Rect::from_min_size(Vec2::ZERO, Vec2::new(w, h)), Color::new(0.04, 0.03, 0.1, 1.0));
+    let gold = Color::new(1.0, 0.85, 0.3, 1.0);
+    let centre = |renderer: &mut Renderer, y: i32, text: &str, color: Color, scale: u32| {
+        let half = measure_text(text, scale).0 as i32 / 2;
+        renderer.draw_text(w as i32 / 2 - half, y, text, color, scale);
+    };
+    centre(renderer, 50, "FIRE OPAL", gold, 5);
+    centre(renderer, 100, "a farming and monster taming adventure", Color::new(0.8, 0.8, 0.9, 1.0), 1);
+
+    let x = (w / 2.0 - 190.0).max(10.0) as i32;
+    let mut y = 150;
+    for (i, state) in title.slots().iter().enumerate() {
+        let selected = title.slot() == i;
+        let label = format!("{} Slot {}   {}", if selected { ">" } else { " " }, i + 1, state.summary());
+        let color = match (selected, state) {
+            (true, _) => gold,
+            (false, SlotState::Empty) => Color::new(0.6, 0.6, 0.65, 1.0),
+            (false, _) => Color::WHITE,
+        };
+        renderer.draw_text(x, y, &label, color, TEXT_SCALE);
+        y += LINE_HEIGHT + 4;
+        if selected && !title.choices().is_empty() {
+            if title.mode() == TitleMode::ConfirmErase {
+                renderer.draw_text(x + 24, y, "Erase this save for good?", Color::new(1.0, 0.6, 0.5, 1.0), 1);
+                y += 16;
+            }
+            for (j, choice) in title.choices().iter().enumerate() {
+                let on = title.choice() == j;
+                let text = format!("{} {choice}", if on { ">" } else { " " });
+                renderer.draw_text(x + 24, y, &text, if on { gold } else { Color::WHITE }, TEXT_SCALE);
+                y += LINE_HEIGHT;
+            }
+            y += 6;
+        }
+    }
+    if !title.notice.is_empty() {
+        renderer.draw_text(x, y + 10, &title.notice, Color::new(1.0, 0.6, 0.5, 1.0), 1);
+    }
+    let hint = match title.mode() {
+        TitleMode::Slots => "W/S: choose   E: select (an empty slot starts a new game)   M: sound",
+        _ => "W/S: choose   E: select   Esc: back",
+    };
+    centre(renderer, h as i32 - 24, hint, Color::new(0.6, 0.6, 0.6, 1.0), 1);
+}
+
 struct RpgGame {
     area: Area,
     assets: Assets,
@@ -703,7 +758,11 @@ struct RpgGame {
     picked: HashSet<String>, // keys of pickups already collected, across maps
     pause: Option<Pause>,
     toast: Option<(String, f32)>, // a short message and the seconds it has left
+    /// Where the save slots live, the file of the slot being played, and the
+    /// title screen while it is up.
+    save_dir: PathBuf,
     save_path: PathBuf,
+    title: Option<TitleScreen>,
     hero: Hero,
     defeated: HashSet<String>, // keys of enemies already beaten, across maps
     battle: Option<BattleScreen>,
@@ -771,7 +830,9 @@ impl RpgGame {
             picked: HashSet::new(),
             pause: None,
             toast: None,
-            save_path: PathBuf::from(SAVE_PATH),
+            save_dir: PathBuf::from("."),
+            save_path: PathBuf::from(SAVE_SLOTS[0]),
+            title: None,
             hero: Hero::new(HERO_NAME),
             defeated: HashSet::new(),
             battle: None,
@@ -1098,7 +1159,7 @@ impl RpgGame {
 
     /// Whether the game clock is running (it stops for conversations, menus and battles).
     fn time_flows(&self) -> bool {
-        self.talk.is_none() && self.pause.is_none() && self.battle.is_none() && self.shop.is_none() && self.ranch_screen.is_none()
+        self.title.is_none() && self.talk.is_none() && self.pause.is_none() && self.battle.is_none() && self.shop.is_none() && self.ranch_screen.is_none()
     }
 
     /// Lets `dt` seconds of real time pass. Reaching bedtime makes the hero pass out.
@@ -1332,6 +1393,7 @@ impl RpgGame {
                             Some(2) => PauseAction::Save,
                             Some(3) => PauseAction::Load,
                             Some(VOLUME_ENTRY) => PauseAction::Nothing,
+                            Some(TITLE_ENTRY) => PauseAction::Title,
                             _ => PauseAction::Close,
                         }
                     } else {
@@ -1367,6 +1429,10 @@ impl RpgGame {
             PauseAction::Nothing => {}
             PauseAction::Close => self.pause = None,
             PauseAction::Use(slot) => self.use_item(slot),
+            PauseAction::Title => {
+                self.pause = None;
+                self.show_title();
+            }
             PauseAction::Save => {
                 let notice = match self.save_game(&self.save_path.clone()) {
                     Ok(()) => "Game saved.".to_string(),
@@ -1385,6 +1451,74 @@ impl RpgGame {
                 }
             },
         }
+    }
+
+    /// The save file of slot `slot` (counting from 0).
+    fn slot_path(&self, slot: usize) -> PathBuf {
+        self.save_dir.join(SAVE_SLOTS[slot])
+    }
+
+    /// Puts the title screen up, looking at what each slot holds right now.
+    fn show_title(&mut self) {
+        let slots = (0..SAVE_SLOTS.len()).map(|i| SlotState::from_file(self.slot_path(i))).collect();
+        self.title = Some(TitleScreen::new(slots));
+    }
+
+    /// One frame of the title screen.
+    fn update_title(&mut self, keys: TitleKeys) {
+        let action = match self.title.as_mut() {
+            Some(title) => title.update(keys),
+            None => return,
+        };
+        match action {
+            TitleAction::Nothing => {}
+            TitleAction::New(slot) => self.start_new_game(slot),
+            TitleAction::Continue(slot) => {
+                let path = self.slot_path(slot);
+                match self.load_game(&path) {
+                    Ok(()) => {
+                        self.save_path = path;
+                        self.title = None;
+                        self.show_toast("Game loaded".to_string());
+                    }
+                    Err(e) => {
+                        if let Some(title) = self.title.as_mut() {
+                            title.notice = e.to_string();
+                        }
+                    }
+                }
+            }
+            TitleAction::Erase(slot) => {
+                let path = self.slot_path(slot);
+                let result = match std::fs::remove_file(&path) {
+                    Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(format!("couldn't erase '{}': {e}", path.display())),
+                    _ => Ok(()),
+                };
+                if let Some(title) = self.title.as_mut() {
+                    match result {
+                        Ok(()) => title.set_slot(slot, SlotState::from_file(&path)),
+                        Err(message) => title.notice = message,
+                    }
+                }
+            }
+        }
+    }
+
+    /// Starts a fresh game that saves to `slot`. The player's sound settings
+    /// carry over.
+    fn start_new_game(&mut self, slot: usize) {
+        let mut fresh = RpgGame::new();
+        fresh.save_dir = self.save_dir.clone();
+        fresh.save_path = self.slot_path(slot);
+        fresh.sfx = std::mem::take(&mut self.sfx);
+        fresh.muted = self.muted;
+        fresh.volume = self.volume;
+        fresh.volume_dirty = true;
+        fresh.sounds_loaded = self.sounds_loaded;
+        fresh.music_now = self.music_now;
+        fresh.music_handle = self.music_handle.take();
+        *self = fresh;
+        self.show_toast("New game".to_string());
     }
 
     /// Left/right on the Volume entry of the pause menu: one step quieter
@@ -1553,7 +1687,7 @@ impl RpgGame {
     /// player is standing on one.
     fn step(&mut self, dt: f32) {
         self.prev_pos = self.pos;
-        let frozen = self.talk.is_some() || self.pause.is_some() || self.battle.is_some() || self.shop.is_some() || self.ranch_screen.is_some();
+        let frozen = self.title.is_some() || self.talk.is_some() || self.pause.is_some() || self.battle.is_some() || self.shop.is_some() || self.ranch_screen.is_some();
         let input = if frozen { Vec2::ZERO } else { self.input };
         let motion = self.mover.steer(input) * dt;
 
@@ -1739,7 +1873,9 @@ impl Game for RpgGame {
         let alpha = engine.alpha();
         let window_width = engine.renderer().map_or(800.0, |r| r.width() as f32);
 
-        if self.battle.is_some() {
+        if self.title.is_some() {
+            self.update_title(TitleKeys { confirm, back, up, down });
+        } else if self.battle.is_some() {
             self.update_battle(dt, Keys { confirm, back, up, down });
         } else if self.talk.is_some() {
             self.update_talk(dt, confirm, up, down);
@@ -1921,12 +2057,17 @@ impl Game for RpgGame {
             if let Some(battle) = &self.battle {
                 battle.draw(renderer); // covers the whole screen
             }
+            if let Some(title) = &self.title {
+                draw_title(renderer, title);
+            }
         }
     }
 }
 
 fn main() {
-    engine::run(RpgGame::new());
+    let mut game = RpgGame::new();
+    game.show_title();
+    engine::run(game);
 }
 
 #[cfg(test)]
@@ -1966,6 +2107,7 @@ mod tests {
         let mut game = RpgGame::new();
         let dir = std::env::temp_dir().join(format!("fire_opal_rpg_{tag}_{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
+        game.save_dir = dir.clone();
         game.save_path = dir.join("save.txt");
         game
     }
@@ -3407,6 +3549,135 @@ mod tests {
             let pause = game.pause.as_ref().unwrap();
             draw_pause(&mut renderer, pause, &game.inventory, &game.assets.db, &game.hero, &game.calendar, &game.skills, &game.skill_db, game.volume, game.muted);
         }
+    }
+
+    /// Opens the pause menu (if it isn't open), moves to entry `index` and selects it.
+    fn pause_select(game: &mut RpgGame, index: usize) {
+        if game.pause.is_none() {
+            game.open_pause();
+        }
+        let from = game.pause.as_ref().unwrap().main.selected().unwrap();
+        for _ in from..index {
+            game.update_pause(false, false, false, true);
+        }
+        game.update_pause(true, false, false, false);
+    }
+
+    fn title_keys(confirm: bool, down: bool) -> TitleKeys {
+        TitleKeys { confirm, back: false, up: false, down }
+    }
+
+    #[test]
+    fn the_game_opens_on_the_title_screen_and_the_world_waits() {
+        let mut game = game_with_save_file("title_wait");
+        game.show_title();
+        let title = game.title.as_ref().unwrap();
+        assert_eq!(title.slots().len(), SAVE_SLOTS.len());
+        assert!(title.slots().iter().all(|s| *s == SlotState::Empty));
+        assert!(!game.time_flows());
+        let (before, clock) = (game.pos, game.calendar.clone());
+        game.input = Vec2::new(1.0, 0.0);
+        for _ in 0..30 {
+            game.step(1.0 / 60.0);
+        }
+        game.tick_time(5.0);
+        assert_eq!(game.pos, before);
+        assert_eq!(game.calendar, clock);
+        cleanup(&game);
+    }
+
+    #[test]
+    fn an_empty_slot_starts_a_fresh_game_and_keeps_the_sound_settings() {
+        let mut game = game_with_save_file("title_new");
+        game.gold.add(500).unwrap();
+        game.hero.gain_xp(500);
+        game.muted = true;
+        game.volume = Volume::new(8);
+        game.show_title();
+        game.update_title(title_keys(false, true)); // slot 2
+        game.update_title(title_keys(true, false));
+        assert!(game.title.is_none());
+        assert_eq!(game.save_path, game.save_dir.join(SAVE_SLOTS[1]));
+        assert_eq!(game.gold.gold(), START_GOLD, "a new game starts poor");
+        assert_eq!(game.hero.level(), 1);
+        assert!(game.muted);
+        assert_eq!(game.volume.level(), 8);
+        assert!(game.time_flows());
+        cleanup(&game);
+    }
+
+    #[test]
+    fn saving_fills_the_slot_and_the_title_can_continue_it() {
+        let mut game = game_with_save_file("title_continue");
+        game.show_title();
+        game.update_title(title_keys(true, false)); // new game, slot 1
+        game.gold.add(77).unwrap();
+        pause_select(&mut game, 2); // Save
+        assert!(game.save_dir.join(SAVE_SLOTS[0]).exists());
+
+        game.gold = Wallet::new(0);
+        pause_select(&mut game, TITLE_ENTRY);
+        assert!(game.pause.is_none());
+        let title = game.title.as_ref().unwrap();
+        match &title.slots()[0] {
+            SlotState::Used(info) => assert_eq!(info.gold, START_GOLD + 77),
+            other => panic!("slot 1 should be in use, not {other:?}"),
+        }
+        assert_eq!(title.slots()[1], SlotState::Empty);
+
+        game.update_title(title_keys(true, false)); // open slot 1
+        game.update_title(title_keys(true, false)); // Continue
+        assert!(game.title.is_none());
+        assert_eq!(game.gold.gold(), START_GOLD + 77);
+        cleanup(&game);
+    }
+
+    #[test]
+    fn a_damaged_slot_cannot_be_continued_but_can_be_erased() {
+        let mut game = game_with_save_file("title_damaged");
+        let path = game.save_dir.join(SAVE_SLOTS[0]);
+        std::fs::write(&path, "garbage").unwrap();
+        game.show_title();
+        assert_eq!(game.title.as_ref().unwrap().slots()[0], SlotState::Damaged);
+        game.update_title(title_keys(true, false)); // Erase / Back
+        assert_eq!(game.title.as_ref().unwrap().choices(), ["Erase", "Back"]);
+        game.update_title(title_keys(true, false)); // Erase -> question
+        game.update_title(title_keys(false, true)); // Yes
+        game.update_title(title_keys(true, false));
+        assert!(!path.exists());
+        assert_eq!(game.title.as_ref().unwrap().slots()[0], SlotState::Empty);
+        cleanup(&game);
+    }
+
+    #[test]
+    fn a_save_that_will_not_load_keeps_the_title_up_with_a_reason() {
+        let mut game = game_with_save_file("title_refuse");
+        let path = game.save_dir.join(SAVE_SLOTS[0]);
+        // A valid-looking summary (it has a map) that fails to load.
+        std::fs::write(&path, "fire-opal-save 1\nmap=village\n").unwrap();
+        game.show_title();
+        assert!(matches!(game.title.as_ref().unwrap().slots()[0], SlotState::Used(_)));
+        game.update_title(title_keys(true, false));
+        game.update_title(title_keys(true, false)); // Continue
+        assert!(game.title.is_some());
+        assert!(!game.title.as_ref().unwrap().notice.is_empty());
+        cleanup(&game);
+    }
+
+    #[test]
+    fn the_title_screen_draws_in_every_mode() {
+        let mut game = game_with_save_file("title_draw");
+        let mut renderer = Renderer::new(800, 600);
+        std::fs::write(game.save_dir.join(SAVE_SLOTS[0]), "garbage").unwrap();
+        game.show_title();
+        draw_title(&mut renderer, game.title.as_ref().unwrap());
+        game.update_title(title_keys(true, false));
+        draw_title(&mut renderer, game.title.as_ref().unwrap());
+        game.update_title(title_keys(true, false));
+        draw_title(&mut renderer, game.title.as_ref().unwrap());
+        game.title.as_mut().unwrap().notice = "something went wrong".into();
+        draw_title(&mut renderer, game.title.as_ref().unwrap());
+        cleanup(&game);
     }
 
     #[test]
