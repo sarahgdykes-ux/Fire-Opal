@@ -1,0 +1,440 @@
+{
+ "type": "map",
+ "version": "1.10",
+ "tiledversion": "1.10.2",
+ "orientation": "orthogonal",
+ "renderorder": "right-down",
+ "infinite": false,
+ "width": 40,
+ "height": 30,
+ "tilewidth": 16,
+ "tileheight": 16,
+ "nextlayerid": 3,
+ "nextobjectid": 20,
+ "tilesets": [
+  {
+   "firstgid": 1,
+   "name": "terrain",
+   "image": "tiles.png",
+   "imagewidth": 80,
+   "imageheight": 16,
+   "tilewidth": 16,
+   "tileheight": 16,
+   "columns": 5,
+   "tilecount": 5,
+   "tiles": [
+    {
+     "id": 2,
+     "properties": [
+      {
+       "name": "solid",
+       "type": "bool",
+       "value": true
+      }
+     ]
+    },
+    {
+     "id": 3,
+     "properties": [
+      {
+       "name": "solid",
+       "type": "bool",
+       "value": true
+      }
+     ]
+    }
+   ]
+  }
+ ],
+ "layers": [
+  {
+   "id": 1,
+   "name": "ground",
+   "type": "tilelayer",
+   "width": 40,
+   "height": 30,
+   "x": 0,
+   "y": 0,
+   "opacity": 1,
+   "visible": true,
+   "data": [
+   3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,
+   3,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,2,2,2,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,3,
+   3,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,2,2,2,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,3,
+   3,1,1,1,1,1,3,3,3,3,3,3,3,1,1,1,1,1,1,2,2,2,1,1,1,1,1,3,3,3,3,3,3,3,1,1,1,1,1,3,
+   3,1,1,1,1,1,3,3,3,3,3,3,3,1,1,1,1,1,1,2,2,2,1,1,1,1,1,3,3,3,3,3,3,3,1,1,1,1,1,3,
+   3,1,1,1,1,1,3,3,3,3,3,3,3,1,1,1,1,1,1,2,2,2,1,1,1,1,1,3,3,3,3,3,3,3,1,1,1,1,1,3,
+   3,1,1,1,1,1,3,3,3,3,3,3,3,1,1,1,1,1,1,2,2,2,1,1,1,1,1,3,3,3,3,3,3,3,1,1,1,1,1,3,
+   3,1,1,1,1,1,1,1,1,2,1,1,1,1,1,1,1,1,1,2,2,2,1,1,1,1,1,1,1,1,2,1,1,1,1,1,1,1,1,3,
+   3,1,1,1,1,1,1,1,1,2,1,1,1,1,1,1,1,1,1,2,2,2,1,1,1,1,1,1,1,1,2,1,1,1,1,1,1,1,1,3,
+   3,1,1,1,1,1,1,1,1,2,1,1,1,1,1,1,1,1,1,2,2,2,1,1,1,1,1,1,1,1,2,1,1,1,1,1,1,1,1,3,
+   3,1,1,1,1,1,1,1,1,2,1,1,1,1,1,1,1,1,1,2,2,2,1,1,1,1,1,1,1,1,2,1,1,1,1,1,1,1,1,3,
+   3,1,1,1,1,1,1,1,1,2,1,1,1,1,1,1,1,2,2,2,2,2,2,2,1,1,1,1,1,1,2,1,1,1,1,1,1,1,1,3,
+   3,1,1,1,1,1,1,1,1,2,1,1,1,1,1,1,1,2,2,2,2,2,2,2,1,1,1,1,1,1,2,1,1,1,1,1,1,1,1,3,
+   3,1,1,1,1,1,1,1,1,2,1,1,1,1,1,1,1,2,2,2,2,2,2,2,1,1,1,1,1,1,2,1,1,1,1,1,1,1,1,3,
+   2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,3,
+   2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,3,
+   2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,3,
+   3,1,1,1,1,1,1,1,1,2,1,1,1,1,1,1,1,2,2,2,2,2,2,2,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,3,
+   3,1,1,1,1,1,1,1,1,2,1,1,1,1,1,1,1,2,2,2,2,2,2,2,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,3,
+   3,1,1,1,1,1,1,1,1,2,1,1,1,1,1,1,1,2,2,2,2,2,2,2,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,3,
+   3,1,1,1,1,1,1,1,1,2,1,1,1,1,1,1,1,1,1,2,2,2,1,1,1,1,1,1,4,4,4,4,4,4,4,1,1,1,1,3,
+   3,1,1,1,1,1,3,3,3,3,3,3,3,3,1,1,1,1,1,2,2,2,1,1,1,1,1,1,4,4,4,4,4,4,4,1,1,1,1,3,
+   3,1,1,1,1,1,3,3,3,3,3,3,3,3,1,1,1,1,1,2,2,2,1,1,1,1,1,1,4,4,4,4,4,4,4,1,1,1,1,3,
+   3,1,1,1,1,1,3,3,3,3,3,3,3,3,1,1,1,1,1,2,2,2,1,1,1,1,1,1,5,5,5,5,5,4,4,1,1,1,1,3,
+   3,1,1,1,1,1,3,3,3,3,3,3,3,3,1,1,1,1,1,2,2,2,1,1,1,1,1,1,4,4,4,4,4,4,4,1,1,1,1,3,
+   3,1,1,1,1,1,3,3,3,3,3,3,3,3,1,1,1,1,1,2,2,2,1,1,1,1,1,1,4,4,4,4,4,4,4,1,1,1,1,3,
+   3,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,2,2,2,1,1,1,1,1,1,4,4,4,4,4,4,4,1,1,1,1,3,
+   3,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,2,2,2,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,3,
+   3,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,2,2,2,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,3,
+   3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3
+  ]
+  },
+  {
+   "id": 2,
+   "name": "objects",
+   "type": "objectgroup",
+   "draworder": "topdown",
+   "opacity": 1,
+   "visible": true,
+   "x": 0,
+   "y": 0,
+   "objects": [
+    {
+     "id": 1,
+     "name": "west_gate",
+     "type": "spawn",
+     "class": "spawn",
+     "x": 40,
+     "y": 248,
+     "width": 0,
+     "height": 0,
+     "point": true,
+     "rotation": 0,
+     "visible": true
+    },
+    {
+     "id": 2,
+     "name": "to forest",
+     "type": "warp",
+     "class": "warp",
+     "x": 0,
+     "y": 224,
+     "width": 16,
+     "height": 48,
+     "rotation": 0,
+     "visible": true,
+     "properties": [
+      {
+       "name": "map",
+       "type": "string",
+       "value": "forest"
+      },
+      {
+       "name": "spawn",
+       "type": "string",
+       "value": "east_gate"
+      }
+     ]
+    },
+    {
+     "id": 3,
+     "name": "",
+     "type": "tree",
+     "class": "tree",
+     "x": 56,
+     "y": 160,
+     "width": 0,
+     "height": 0,
+     "point": true,
+     "rotation": 0,
+     "visible": true
+    },
+    {
+     "id": 4,
+     "name": "",
+     "type": "tree",
+     "class": "tree",
+     "x": 56,
+     "y": 336,
+     "width": 0,
+     "height": 0,
+     "point": true,
+     "rotation": 0,
+     "visible": true
+    },
+    {
+     "id": 5,
+     "name": "",
+     "type": "tree",
+     "class": "tree",
+     "x": 248,
+     "y": 80,
+     "width": 0,
+     "height": 0,
+     "point": true,
+     "rotation": 0,
+     "visible": true
+    },
+    {
+     "id": 6,
+     "name": "",
+     "type": "tree",
+     "class": "tree",
+     "x": 264,
+     "y": 416,
+     "width": 0,
+     "height": 0,
+     "point": true,
+     "rotation": 0,
+     "visible": true
+    },
+    {
+     "id": 7,
+     "name": "",
+     "type": "tree",
+     "class": "tree",
+     "x": 392,
+     "y": 96,
+     "width": 0,
+     "height": 0,
+     "point": true,
+     "rotation": 0,
+     "visible": true
+    },
+    {
+     "id": 8,
+     "name": "",
+     "type": "tree",
+     "class": "tree",
+     "x": 392,
+     "y": 160,
+     "width": 0,
+     "height": 0,
+     "point": true,
+     "rotation": 0,
+     "visible": true
+    },
+    {
+     "id": 9,
+     "name": "",
+     "type": "tree",
+     "class": "tree",
+     "x": 584,
+     "y": 176,
+     "width": 0,
+     "height": 0,
+     "point": true,
+     "rotation": 0,
+     "visible": true
+    },
+    {
+     "id": 10,
+     "name": "",
+     "type": "tree",
+     "class": "tree",
+     "x": 600,
+     "y": 320,
+     "width": 0,
+     "height": 0,
+     "point": true,
+     "rotation": 0,
+     "visible": true
+    },
+    {
+     "id": 11,
+     "name": "",
+     "type": "tree",
+     "class": "tree",
+     "x": 584,
+     "y": 416,
+     "width": 0,
+     "height": 0,
+     "point": true,
+     "rotation": 0,
+     "visible": true
+    },
+    {
+     "id": 12,
+     "name": "Blacksmith",
+     "type": "npc",
+     "class": "npc",
+     "x": 184,
+     "y": 144,
+     "width": 0,
+     "height": 0,
+     "point": true,
+     "rotation": 0,
+     "visible": true,
+     "properties": [
+      {
+       "name": "quests",
+       "type": "string",
+       "value": "smiths_order"
+      },
+      {
+       "name": "text",
+       "type": "string",
+       "value": "Welcome to the Stonebridge forge.\n\nMy iron is the best this side of the forest, and I will buy any spare gear you are carrying."
+      },
+      {
+       "name": "shop",
+       "type": "string",
+       "value": "smith"
+      }
+     ]
+    },
+    {
+     "id": 13,
+     "name": "Trader",
+     "type": "npc",
+     "class": "npc",
+     "x": 456,
+     "y": 144,
+     "width": 0,
+     "height": 0,
+     "point": true,
+     "rotation": 0,
+     "visible": true,
+     "properties": [
+      {
+       "name": "text",
+       "type": "string",
+       "value": "Fresh from the market hall! Seeds, supplies and treats for tamers.\n\nI buy crops and forest goods too."
+      },
+      {
+       "name": "shop",
+       "type": "string",
+       "value": "market"
+      }
+     ]
+    },
+    {
+     "id": 14,
+     "name": "Mayor",
+     "type": "npc",
+     "class": "npc",
+     "x": 376,
+     "y": 208,
+     "width": 0,
+     "height": 0,
+     "point": true,
+     "rotation": 0,
+     "visible": true,
+     "properties": [
+      {
+       "name": "quests",
+       "type": "string",
+       "value": "stonebridge_watch"
+      },
+      {
+       "name": "text",
+       "type": "string",
+       "value": "Welcome to Stonebridge.\n\nThe forge is up the lane to the north-west and the market hall to the north-east.\n\nIf you are handy with a sword, I could use your help."
+      }
+     ]
+    },
+    {
+     "id": 15,
+     "name": "pier_potion",
+     "type": "pickup",
+     "class": "pickup",
+     "x": 520,
+     "y": 376,
+     "width": 0,
+     "height": 0,
+     "point": true,
+     "rotation": 0,
+     "visible": true,
+     "properties": [
+      {
+       "name": "item",
+       "type": "string",
+       "value": "potion"
+      }
+     ]
+    },
+    {
+     "id": 16,
+     "name": "corner_treat",
+     "type": "pickup",
+     "class": "pickup",
+     "x": 72,
+     "y": 168,
+     "width": 0,
+     "height": 0,
+     "point": true,
+     "rotation": 0,
+     "visible": true,
+     "properties": [
+      {
+       "name": "item",
+       "type": "string",
+       "value": "treat"
+      }
+     ]
+    },
+    {
+     "id": 17,
+     "name": "bat1",
+     "type": "enemy",
+     "class": "enemy",
+     "x": 264,
+     "y": 120,
+     "width": 0,
+     "height": 0,
+     "point": true,
+     "rotation": 0,
+     "visible": true,
+     "properties": [
+      {
+       "name": "kinds",
+       "type": "string",
+       "value": "bat"
+      }
+     ]
+    },
+    {
+     "id": 18,
+     "name": "fox1",
+     "type": "enemy",
+     "class": "enemy",
+     "x": 580,
+     "y": 352,
+     "width": 0,
+     "height": 0,
+     "point": true,
+     "rotation": 0,
+     "visible": true,
+     "properties": [
+      {
+       "name": "kinds",
+       "type": "string",
+       "value": "fox"
+      }
+     ]
+    },
+    {
+     "id": 19,
+     "name": "pack1",
+     "type": "enemy",
+     "class": "enemy",
+     "x": 264,
+     "y": 440,
+     "width": 0,
+     "height": 0,
+     "point": true,
+     "rotation": 0,
+     "visible": true,
+     "properties": [
+      {
+       "name": "kinds",
+       "type": "string",
+       "value": "fox,bat"
+      }
+     ]
+    }
+   ]
+  }
+ ]
+}
