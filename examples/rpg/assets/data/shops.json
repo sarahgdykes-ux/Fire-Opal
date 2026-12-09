@@ -10,6 +10,8 @@
         { "item": "pumpkin_seed", "price": 60, "seasons": ["autumn"] },
         { "item": "potion", "price": 40 },
         { "item": "apple", "price": 8 },
+        { "item": "wooden_sword", "price": 70 },
+        { "item": "leather_vest", "price": 70 },
         { "item": "treat", "price": 15 }
       ]
     },
@@ -21,7 +23,11 @@
         { "item": "mushroom", "price": 25 },
         { "item": "berry", "price": 14 },
         { "item": "treat", "price": 15 },
-        { "item": "potion", "price": 40 }
+        { "item": "potion", "price": 40 },
+        { "item": "sprint_charm", "price": 120 },
+        { "item": "heart_charm", "price": 160 },
+        { "item": "iron_sword", "price": 240 },
+        { "item": "iron_mail", "price": 280 }
       ]
     }
   ]

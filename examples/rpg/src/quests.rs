@@ -241,6 +241,6 @@ mod tests {
     #[test]
     fn rewards_read_as_a_sentence_fragment() {
         let (items, _, db) = setup();
-        assert_eq!(reward_text(db.get("slime_trouble").unwrap(), &items), "40 gold, 15 XP, Potion x2");
+        assert_eq!(reward_text(db.get("slime_trouble").unwrap(), &items), "40 gold, 15 XP, Wooden Sword x1, Potion x2");
     }
 }

@@ -33,6 +33,7 @@ use crate::calendar::{Season, Weekday};
 use crate::combat::{Ability, AbilityKind};
 use crate::farm::{CropDb, CropDef};
 use crate::inventory::{ItemDb, ItemDef};
+use crate::equipment::{Bonus, Equip, Slot};
 use crate::quests::{Kind, QuestDb, QuestDef};
 use crate::skills::{SkillDb, SkillDef};
 use crate::shop::{Hours, Listing, Shop};
@@ -189,18 +190,39 @@ pub fn parse_items(text: &str) -> Result<ItemDb> {
     let mut items = Vec::new();
     for (i, v) in root_list(file, &root, "items")?.iter().enumerate() {
         let place = format!("{file}, item {}", i + 1);
-        let o = Obj::new(v, place.clone(), &["id", "name", "description", "max_stack", "icon", "heal", "value"])?;
+        let o = Obj::new(v, place.clone(), &["id", "name", "description", "max_stack", "icon", "heal", "value", "equip"])?;
         let id = o.str("id")?;
         let o = Obj { value: o.value, place: format!("{place} '{id}'") };
         let description = if v.get("description").is_some() { o.str("description")? } else { String::new() };
+        let equip = match v.get("equip") {
+            None => None,
+            Some(e) => {
+                let eo = Obj::new(e, format!("{}, equip", o.place), &["slot", "max_hp", "attack", "defense", "speed"])?;
+                let slot_name = eo.str("slot")?;
+                let slot = Slot::from_name(&slot_name)
+                    .ok_or_else(|| ContentError(format!("{}: '{slot_name}' is not a gear slot (weapon, armor, charm)", eo.place)))?;
+                let bonus = Bonus {
+                    max_hp: eo.u32("max_hp", Some(0))?,
+                    attack: eo.u32("attack", Some(0))?,
+                    defense: eo.u32("defense", Some(0))?,
+                    speed: eo.u32("speed", Some(0))?,
+                };
+                if bonus.is_zero() {
+                    return Err(ContentError(format!("{}: gear must add something (max_hp, attack, defense or speed)", eo.place)));
+                }
+                Some(Equip { slot, bonus })
+            }
+        };
         items.push(ItemDef {
             id,
             name: o.str("name")?,
             description,
-            max_stack: o.u32("max_stack", Some(99))?,
+            // Gear never stacks.
+            max_stack: o.u32("max_stack", Some(if equip.is_some() { 1 } else { 99 }))?,
             icon: o.u32("icon", Some(0))?,
             heal: o.u32("heal", Some(0))?,
             value: o.u32("value", Some(0))?,
+            equip,
         });
     }
     ItemDb::new(items).map_err(|e| ContentError(format!("{file}: {e}")))
@@ -837,5 +859,33 @@ mod tests {
         assert!(bad(r#""requires": "slimes""#, r#""requires": "nope""#).contains("nope"));
         assert!(bad(r#""name": "Herbs""#, r#""name": 5"#).contains("'name' must be text"));
         assert!(parse_quests("{}").is_err());
+    }
+
+    #[test]
+    fn gear_is_read_from_items() {
+        let db = parse_items(r#"{ "items": [
+            { "id": "sword", "name": "Sword", "equip": { "slot": "weapon", "attack": 3, "speed": 1 } },
+            { "id": "apple", "name": "Apple" } ] }"#).unwrap();
+        let sword = db.get("sword").unwrap();
+        let equip = sword.equip.unwrap();
+        assert_eq!(equip.slot, Slot::Weapon);
+        assert_eq!((equip.bonus.attack, equip.bonus.speed, equip.bonus.defense), (3, 1, 0));
+        assert_eq!(sword.max_stack, 1, "gear never stacks");
+        assert_eq!(db.get("apple").unwrap().equip, None);
+        assert_eq!(db.get("apple").unwrap().max_stack, 99);
+    }
+
+    #[test]
+    fn bad_gear_says_where() {
+        let bad = |equip: &str, extra: &str| match parse_items(&format!(
+            r#"{{ "items": [ {{ "id": "g", "name": "G" {extra}, "equip": {equip} }} ] }}"#
+        )) {
+            Ok(_) => panic!("should fail: {equip}"),
+            Err(e) => e.0,
+        };
+        assert!(bad(r#"{ "slot": "boots", "attack": 1 }"#, "").contains("not a gear slot"));
+        assert!(bad(r#"{ "slot": "weapon" }"#, "").contains("must add something"));
+        assert!(bad(r#"{ "slot": "weapon", "attack": 1, "luck": 2 }"#, "").contains("unknown field 'luck'"));
+        assert!(bad(r#"{ "slot": "weapon", "attack": 1 }"#, r#", "max_stack": 5"#).contains("can't stack"));
     }
 }
