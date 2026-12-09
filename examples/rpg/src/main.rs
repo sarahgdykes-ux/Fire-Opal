@@ -62,12 +62,13 @@ const PLAYER_BOX: f32 = 20.0; // collision box is a square around the body centr
 const FEET_OFFSET: f32 = PLAYER_BOX / 2.0; // box centre to the ground contact point
 
 /// Every map the game can load, by the name warps refer to.
-const MAPS: [(&str, &str); 5] = [
+const MAPS: [(&str, &str); 6] = [
     ("village", include_str!("../assets/village.json")),
     ("cabin", include_str!("../assets/cabin.json")),
     ("forest", include_str!("../assets/forest.json")),
     ("town", include_str!("../assets/town.json")),
     ("hollow", include_str!("../assets/hollow.json")),
+    ("hollow2", include_str!("../assets/hollow2.json")),
 ];
 /// How far in front of the player (world units) they can reach to talk.
 const TALK_REACH: f32 = 14.0;
@@ -93,7 +94,7 @@ const START_MAP: &str = "village";
 const START_SPAWN: &str = "start";
 const HERO_NAME: &str = "Hero";
 const FOE_SIZE: Vec2 = Vec2 { x: 28.0, y: 20.0 }; // touching this starts a battle
-const INDOOR_MAPS: [&str; 2] = ["cabin", "hollow"]; // not tinted at night
+const INDOOR_MAPS: [&str; 3] = ["cabin", "hollow", "hollow2"]; // not tinted at night
 const DARKEST_NIGHT: f32 = 0.6; // how opaque the night tint gets
 const FLEE_COOLDOWN: f32 = 2.0; // seconds enemies leave you alone after you run or wake up
 
@@ -309,6 +310,13 @@ struct Pickup {
     sprite: Sprite,
 }
 
+/// A locked door: solid until the player unlocks it with `item`, which it uses up.
+struct Door {
+    key: String, // "map/name": what a save file remembers as opened
+    item: String,
+    rect: Rect,
+}
+
 /// One loaded map: tiles, objects from its Tiled file, and scenery.
 struct Area {
     name: String,
@@ -322,6 +330,8 @@ struct Area {
     fields: Vec<Rect>, // where the soil can be tilled
     beds: Vec<Rect>,   // solid; stand in front and press E to sleep
     barns: Vec<Rect>,  // solid; stand in front and press E to visit the ranch
+    doors: Vec<Door>,  // locked doors still shut; solid, press E with the key
+    stairs: Vec<Rect>, // just decoration, drawn over a warp
 }
 
 /// The conversation for an NPC: a code-defined branching script if its `script`
@@ -371,6 +381,7 @@ fn load_area(
     assets: &Assets,
     picked: &HashSet<String>,
     defeated: &HashSet<String>,
+    opened: &HashSet<String>,
 ) -> Result<Area, String> {
     let (_, text) = MAPS
         .iter()
@@ -507,7 +518,24 @@ fn load_area(
         }
         barns.push(prop.rect);
     }
-    Ok(Area { name: name.to_string(), map, objects, trees, trunks, npcs, pickups, foes, fields, beds, barns })
+    let mut doors = Vec::new();
+    for prop in objects.props_of("door") {
+        check_key_name(name, "a door", &prop.name)?;
+        if prop.rect.size().x <= 0.0 || prop.rect.size().y <= 0.0 {
+            return Err(format!("{name}: door '{}' needs a box, not a point", prop.name));
+        }
+        let item = prop.properties.get_str("key").ok_or_else(|| format!("{name}: door '{}' needs a 'key' item", prop.name))?;
+        if assets.db.get(item).is_none() {
+            return Err(format!("{name}: door '{}' needs unknown item '{item}'", prop.name));
+        }
+        let key = format!("{name}/{}", prop.name);
+        if opened.contains(&key) {
+            continue;
+        }
+        doors.push(Door { key, item: item.to_string(), rect: prop.rect });
+    }
+    let stairs = objects.props_of("stairs").map(|p| p.rect).collect();
+    Ok(Area { name: name.to_string(), map, objects, trees, trunks, npcs, pickups, foes, fields, beds, barns, doors, stairs })
 }
 
 /// The dialogue's wrapping for a window `window_width` pixels wide.
@@ -858,6 +886,7 @@ struct RpgGame {
     tips: u32,                 // how many pieces of advice the hermit has given
     inventory: Inventory,
     picked: HashSet<String>, // keys of pickups already collected, across maps
+    opened: HashSet<String>, // keys of locked doors already unlocked, across maps
     pause: Option<Pause>,
     toast: Option<(String, f32)>, // a short message and the seconds it has left
     /// Where the save slots live, the file of the slot being played, and the
@@ -914,7 +943,7 @@ impl RpgGame {
 
         let assets = Assets::load();
         let skill_db = progression::skill_db();
-        let area = load_area(START_MAP, &assets, &HashSet::new(), &HashSet::new()).expect("the bundled start map is valid");
+        let area = load_area(START_MAP, &assets, &HashSet::new(), &HashSet::new(), &HashSet::new()).expect("the bundled start map is valid");
         let feet = area.objects.spawn(START_SPAWN).expect("the start map has a 'start' spawn");
         let pos = Vec2::new(feet.x, feet.y - FEET_OFFSET);
         Self {
@@ -932,6 +961,7 @@ impl RpgGame {
             tips: 0,
             inventory: Inventory::new(INVENTORY_SLOTS),
             picked: HashSet::new(),
+            opened: HashSet::new(),
             pause: None,
             toast: None,
             save_dir: PathBuf::from("."),
@@ -986,12 +1016,13 @@ impl RpgGame {
             || area.npcs.iter().any(|n| n.rect.intersects(rect))
             || area.beds.iter().any(|b| b.intersects(rect))
             || area.barns.iter().any(|b| b.intersects(rect))
+            || area.doors.iter().any(|d| d.rect.intersects(rect))
     }
 
     /// Switches to map `map` and puts the player at its spawn `spawn`. If the
     /// map or spawn doesn't exist the player stays where they are.
     fn enter(&mut self, map: &str, spawn: &str) -> Result<(), String> {
-        let area = load_area(map, &self.assets, &self.picked, &self.defeated)?;
+        let area = load_area(map, &self.assets, &self.picked, &self.defeated, &self.opened)?;
         let feet = area
             .objects
             .spawn(spawn)
@@ -1058,6 +1089,29 @@ impl RpgGame {
     /// The bed the player is facing and close enough to use.
     fn bed_in_front(&self) -> Option<usize> {
         find_interaction(Self::player_rect_at(self.pos), self.mover.facing(), TALK_REACH, &self.area.beds)
+    }
+
+    /// The locked door the player is facing and close enough to try.
+    fn door_in_front(&self) -> Option<usize> {
+        let rects: Vec<Rect> = self.area.doors.iter().map(|d| d.rect).collect();
+        find_interaction(Self::player_rect_at(self.pos), self.mover.facing(), TALK_REACH, &rects)
+    }
+
+    /// Tries the door in front of the player: opens it (using up the key) or says what is missing.
+    fn try_unlock_door(&mut self) -> bool {
+        let Some(i) = self.door_in_front() else {
+            return false;
+        };
+        let (item, key) = (self.area.doors[i].item.clone(), self.area.doors[i].key.clone());
+        let name = self.assets.db.get(&item).map_or(item.clone(), |d| d.name.clone());
+        if self.inventory.remove(&item, 1) {
+            self.opened.insert(key);
+            self.area.doors.remove(i);
+            self.show_toast(format!("You unlock the door with the {name}."));
+        } else {
+            self.show_toast(format!("The door is locked. It needs a {name}."));
+        }
+        true
     }
 
     /// Starts talking to the NPC in front of the player. Returns whether anyone was there.
@@ -1856,6 +1910,11 @@ impl RpgGame {
         for key in picked {
             data.set(&format!("picked.{key}"), true)?;
         }
+        let mut opened: Vec<&String> = self.opened.iter().collect();
+        opened.sort();
+        for key in opened {
+            data.set(&format!("opened.{key}"), true)?;
+        }
         Ok(data)
     }
 
@@ -1870,6 +1929,9 @@ impl RpgGame {
         let inventory = Inventory::load_from(data, &self.assets.db)?;
         let picked: HashSet<String> =
             data.keys_with_prefix("picked.").map(|k| k["picked.".len()..].to_string()).collect();
+        // Older saves have no opened doors.
+        let opened: HashSet<String> =
+            data.keys_with_prefix("opened.").map(|k| k["opened.".len()..].to_string()).collect();
 
         // Saves from before combat have no hero: start fresh rather than refuse them.
         // Older saves wear nothing.
@@ -1901,7 +1963,7 @@ impl RpgGame {
         // Older saves have no quests: an empty log.
         let quests = QuestLog::load_from(data, &self.assets.quests)?;
 
-        let area = load_area(&map, &self.assets, &picked, &defeated).map_err(SaveError)?;
+        let area = load_area(&map, &self.assets, &picked, &defeated, &opened).map_err(SaveError)?;
         let body = Self::player_rect_at(pos);
         if area.map.overlaps_solid(body) || Self::area_blocks(&area, body) {
             return Err(SaveError("the saved position is inside a wall or object".into()));
@@ -1914,6 +1976,7 @@ impl RpgGame {
         self.tips = tips;
         self.inventory = inventory;
         self.picked = picked;
+        self.opened = opened;
         self.hero = hero;
         self.calendar = calendar;
         self.farm = farm;
@@ -2200,7 +2263,7 @@ impl Game for RpgGame {
         } else if menu_key {
             self.open_pause();
         } else {
-            if confirm && !self.start_talk(window_width) && !self.try_open_barn() {
+            if confirm && !self.start_talk(window_width) && !self.try_open_barn() && !self.try_unlock_door() {
                 self.try_sleep();
             }
             if let Some(tool) = picked_tool {
@@ -2262,6 +2325,12 @@ impl Game for RpgGame {
             for barn in &self.area.barns {
                 farming::draw_barn(renderer, camera, *barn);
             }
+            for stairs in &self.area.stairs {
+                farming::draw_stairs(renderer, camera, *stairs);
+            }
+            for door in &self.area.doors {
+                farming::draw_door(renderer, camera, door.rect);
+            }
             for pickup in &self.area.pickups {
                 renderer.draw_sprite(camera, &pickup.sprite); // items lie on the ground, under everyone
             }
@@ -2290,6 +2359,15 @@ impl Game for RpgGame {
                 if let Some(bed) = self.area.beds.first() {
                     let screen = camera.world_to_screen(Vec2::new(bed.center().x, bed.min.y - 8.0));
                     let label = "[E] sleep";
+                    let half_width = measure_text(label, 1).0 as i32 / 2;
+                    renderer.draw_text(screen.x as i32 - half_width, screen.y as i32, label, Color::WHITE, 1);
+                }
+            }
+
+            if self.time_flows() {
+                if let Some(door) = self.door_in_front().map(|i| self.area.doors[i].rect) {
+                    let screen = camera.world_to_screen(Vec2::new(door.center().x, door.min.y - 8.0));
+                    let label = "[E] unlock";
                     let half_width = measure_text(label, 1).0 as i32 / 2;
                     renderer.draw_text(screen.x as i32 - half_width, screen.y as i32, label, Color::WHITE, 1);
                 }
@@ -2395,7 +2473,7 @@ mod tests {
     }
 
     fn load(name: &str, assets: &Assets) -> Result<Area, String> {
-        load_area(name, assets, &HashSet::new(), &HashSet::new())
+        load_area(name, assets, &HashSet::new(), &HashSet::new(), &HashSet::new())
     }
 
     /// A fresh game that saves to its own temporary file.
@@ -3048,6 +3126,77 @@ mod tests {
         assert_eq!(game.pause.as_ref().unwrap().items.len(), 0);
         game.update_pause(true, false, false, false); // confirming an empty list is harmless
         assert_eq!(game.hero.hp(), 8);
+    }
+
+    /// Puts the player just south of the vault door on floor 2, facing it.
+    fn stand_at_vault_door(game: &mut RpgGame) -> Rect {
+        game.enter("hollow2", "up_stairs").unwrap();
+        let door = game.area.doors.iter().find(|d| d.key == "hollow2/vault_door").expect("the vault door is shut").rect;
+        game.pos = Vec2::new(door.center().x, door.max.y + PLAYER_BOX / 2.0 + 4.0);
+        game.prev_pos = game.pos;
+        game.mover = TopDownMover::new(WALK_SPEED).with_facing(Direction::Up);
+        door
+    }
+
+    #[test]
+    fn a_locked_door_blocks_until_the_right_key_opens_it() {
+        let db = items::item_db();
+        let mut game = RpgGame::new();
+        let door = stand_at_vault_door(&mut game);
+        assert!(game.hits_obstacle(Rect::from_center(door.center(), Vec2::new(10.0, 10.0))), "a shut door is solid");
+        assert!(game.door_in_front().is_some());
+        // Without the key: told what is missing, door stays shut.
+        assert!(game.try_unlock_door());
+        assert!(game.toast.as_ref().unwrap().0.contains("Old Key"));
+        assert_eq!(game.area.doors.len(), 1);
+        assert!(game.opened.is_empty());
+        // With the key: opens, uses up the key, and is no longer solid.
+        game.inventory.add(&db, "old_key", 1).unwrap();
+        assert!(game.try_unlock_door());
+        assert!(game.area.doors.is_empty());
+        assert_eq!(game.inventory.count("old_key"), 0, "the key is used up");
+        assert!(game.opened.contains("hollow2/vault_door"));
+        assert!(!game.hits_obstacle(Rect::from_center(door.center(), Vec2::new(10.0, 10.0))));
+        assert!(!game.try_unlock_door(), "nothing left to unlock");
+    }
+
+    #[test]
+    fn an_opened_door_stays_open_after_leaving_and_after_a_save() {
+        let db = items::item_db();
+        let mut game = game_with_save_file("door");
+        stand_at_vault_door(&mut game);
+        game.inventory.add(&db, "old_key", 1).unwrap();
+        assert!(game.try_unlock_door());
+        game.enter("hollow", "stairs_up").unwrap();
+        game.enter("hollow2", "up_stairs").unwrap();
+        assert!(game.area.doors.is_empty(), "leaving and returning keeps it open");
+        game.save_game(&game.save_path.clone()).unwrap();
+        let mut fresh = RpgGame::new();
+        fresh.load_game(&game.save_path).unwrap();
+        assert!(fresh.opened.contains("hollow2/vault_door"));
+        assert!(fresh.area.doors.is_empty());
+        // An older save with no opened doors loads with the door shut.
+        let text: String = std::fs::read_to_string(&game.save_path).unwrap().lines().filter(|l| !l.starts_with("opened.")).map(|l| format!("{l}\n")).collect();
+        std::fs::write(&game.save_path, text).unwrap();
+        let mut old = RpgGame::new();
+        old.load_game(&game.save_path).unwrap();
+        assert!(old.opened.is_empty());
+        assert_eq!(old.area.doors.len(), 1);
+        cleanup(&game);
+    }
+
+    #[test]
+    fn the_stairs_join_both_floors_without_bouncing() {
+        let mut game = RpgGame::new();
+        game.enter("hollow", "stairs_up").unwrap();
+        let down = game.area.objects.warps.iter().find(|w| w.map == "hollow2").expect("stairs down").rect;
+        game.pos = Vec2::new(down.center().x, down.center().y);
+        game.prev_pos = game.pos;
+        settle(&mut game, Vec2::new(0.0, 0.0), 2);
+        assert_eq!(game.area.name, "hollow2");
+        settle(&mut game, Vec2::new(0.0, 0.0), 30);
+        assert_eq!(game.area.name, "hollow2", "arriving does not warp straight back");
+        assert_eq!(game.music_change().flatten(), Some(Track::Hollow));
     }
 
     #[test]

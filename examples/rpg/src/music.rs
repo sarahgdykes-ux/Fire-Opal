@@ -109,7 +109,7 @@ impl Track {
             "cabin" => Some(Track::Cabin),
             "forest" => Some(Track::Forest),
             "town" => Some(Track::Town),
-            "hollow" => Some(Track::Hollow),
+            "hollow" | "hollow2" => Some(Track::Hollow),
             _ => None,
         }
     }
@@ -335,6 +335,7 @@ mod tests {
         assert_eq!(Track::for_map("forest"), Some(Track::Forest));
         assert_eq!(Track::for_map("town"), Some(Track::Town));
         assert_eq!(Track::for_map("hollow"), Some(Track::Hollow));
+        assert_eq!(Track::for_map("hollow2"), Some(Track::Hollow));
         assert_eq!(Track::for_map("nowhere"), None);
     }
 

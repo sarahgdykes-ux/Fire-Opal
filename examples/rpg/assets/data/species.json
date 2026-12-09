@@ -3,6 +3,7 @@
     {"id": "slime", "name": "Slime", "tameness": 0.7, "favorite": "apple", "product": "slime_jelly", "fighter": {"hp": 14, "attack": 4, "defense": 0, "speed": 3}, "ability": {"name": "Soothe", "kind": "heal", "amount": 10, "cooldown": 3}},
     {"id": "bat", "name": "Bat", "tameness": 0.45, "favorite": "turnip", "product": "bat_down", "fighter": {"hp": 9, "attack": 5, "defense": 0, "speed": 7}, "ability": {"name": "Dive Bomb", "kind": "strike", "percent": 200, "cooldown": 3}},
     {"id": "shroomling", "name": "Shroomling", "tameness": 0.6, "favorite": "mushroom", "product": "spore_dust", "fighter": {"hp": 16, "attack": 5, "defense": 1, "speed": 2}, "ability": {"name": "Spore Cloud", "kind": "sweep", "percent": 60, "cooldown": 4}},
-    {"id": "fox", "name": "Fox", "tameness": 0.4, "favorite": "berry", "product": "fox_fur", "fighter": {"hp": 12, "attack": 6, "defense": 0, "speed": 9}, "ability": {"name": "Pounce", "kind": "strike", "percent": 250, "cooldown": 4}}
+    {"id": "fox", "name": "Fox", "tameness": 0.4, "favorite": "berry", "product": "fox_fur", "fighter": {"hp": 12, "attack": 6, "defense": 0, "speed": 9}, "ability": {"name": "Pounce", "kind": "strike", "percent": 250, "cooldown": 4}},
+    {"id": "newt", "name": "Cave Newt", "tameness": 0.5, "favorite": "berry", "product": "glow_moss", "fighter": {"hp": 15, "attack": 6, "defense": 1, "speed": 5}, "ability": {"name": "Tail Whip", "kind": "strike", "percent": 180, "cooldown": 3}}
   ]
 }

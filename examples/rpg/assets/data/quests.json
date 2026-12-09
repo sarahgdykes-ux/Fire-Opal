@@ -90,6 +90,17 @@
       "requires": "stonebridge_watch",
       "objectives": [ { "kind": "defeat", "target": "golem", "count": 1 } ],
       "reward": { "gold": 250, "xp": 80, "items": [ { "item": "potion", "qty": 3 } ] }
+    },
+    {
+      "id": "newt_naturalist",
+      "name": "The Newt Naturalist",
+      "description": "Tame a Cave Newt from the lower floor of the Hollow.",
+      "offer": "There are newts down on the second floor of the Hollow, the stairs are in the big room by the pool.\n\nTame one with a berry and bring it to your barn. I would love to see it glow.",
+      "progress": "No newt yet? Use a berry on one in battle. They live below the Hollow.",
+      "done": "Magnificent, look at it shine!\n\nHere is something for the research.",
+      "requires": "stonebridge_watch",
+      "objectives": [ { "kind": "tame", "target": "newt", "count": 1 } ],
+      "reward": { "gold": 150, "xp": 50, "items": [ { "item": "glow_moss", "qty": 2 } ] }
     }
   ]
 }

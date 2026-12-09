@@ -136,3 +136,24 @@ mod tests {
         draw_bed(&mut renderer, &camera, Rect::from_min_size(Vec2::new(10.0, 10.0), Vec2::splat(64.0)));
     }
 }
+
+/// A locked wooden door with iron bands and a keyhole.
+pub fn draw_door(renderer: &mut Renderer, camera: &Camera, rect: Rect) {
+    let (w, h) = (rect.size().x, rect.size().y);
+    let at = |dx: f32, dy: f32, bw: f32, bh: f32| Rect::from_min_size(rect.min + Vec2::new(dx, dy), Vec2::new(bw, bh));
+    renderer.fill_rect_world(camera, rect, Color::new(0.45, 0.28, 0.12, 1.0));
+    renderer.fill_rect_world(camera, at(0.0, h * 0.2, w, 4.0), Color::new(0.3, 0.3, 0.35, 1.0));
+    renderer.fill_rect_world(camera, at(0.0, h * 0.7, w, 4.0), Color::new(0.3, 0.3, 0.35, 1.0));
+    renderer.fill_rect_world(camera, at(w * 0.5 - 3.0, h * 0.4, 6.0, 8.0), Color::new(0.95, 0.8, 0.2, 1.0));
+}
+
+/// Steps going down into the dark: a dark opening with lighter edges.
+pub fn draw_stairs(renderer: &mut Renderer, camera: &Camera, rect: Rect) {
+    let (w, h) = (rect.size().x, rect.size().y);
+    let at = |dx: f32, dy: f32, bw: f32, bh: f32| Rect::from_min_size(rect.min + Vec2::new(dx, dy), Vec2::new(bw, bh));
+    renderer.fill_rect_world(camera, rect, Color::new(0.08, 0.08, 0.12, 1.0));
+    for i in 0..4 {
+        let f = i as f32 / 4.0;
+        renderer.fill_rect_world(camera, at(0.0, h * f, w, 3.0), Color::new(0.5 - f * 0.3, 0.5 - f * 0.3, 0.55 - f * 0.3, 1.0));
+    }
+}

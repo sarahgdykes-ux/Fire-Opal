@@ -10,7 +10,7 @@
  "tilewidth": 16,
  "tileheight": 16,
  "nextlayerid": 3,
- "nextobjectid": 13,
+ "nextobjectid": 17,
  "tilesets": [
   {
    "firstgid": 1,
@@ -339,6 +339,75 @@
        "name": "kinds",
        "type": "string",
        "value": "golem"
+      }
+     ]
+    },
+    {
+     "id": 13,
+     "name": "stairs_up",
+     "type": "spawn",
+     "class": "spawn",
+     "x": 520,
+     "y": 200,
+     "width": 0,
+     "height": 0,
+     "point": true,
+     "rotation": 0,
+     "visible": true
+    },
+    {
+     "id": 14,
+     "name": "stairs",
+     "type": "stairs",
+     "class": "stairs",
+     "x": 544,
+     "y": 192,
+     "width": 16,
+     "height": 32,
+     "rotation": 0,
+     "visible": true
+    },
+    {
+     "id": 15,
+     "name": "stairs down",
+     "type": "warp",
+     "class": "warp",
+     "x": 544,
+     "y": 192,
+     "width": 16,
+     "height": 32,
+     "rotation": 0,
+     "visible": true,
+     "properties": [
+      {
+       "name": "map",
+       "type": "string",
+       "value": "hollow2"
+      },
+      {
+       "name": "spawn",
+       "type": "string",
+       "value": "up_stairs"
+      }
+     ]
+    },
+    {
+     "id": 16,
+     "name": "hoard_key",
+     "type": "pickup",
+     "class": "pickup",
+     "x": 600,
+     "y": 416,
+     "width": 0,
+     "height": 0,
+     "point": true,
+     "rotation": 0,
+     "visible": true,
+     "properties": [
+      {
+       "name": "item",
+       "type": "string",
+       "value": "old_key"
       }
      ]
     }

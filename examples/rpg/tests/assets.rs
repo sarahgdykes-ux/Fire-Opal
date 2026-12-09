@@ -9,12 +9,13 @@ const SCALE: f32 = 2.0;
 const PLAYER_BOX: f32 = 20.0; // keep in step with src/main.rs
 const FEET_OFFSET: f32 = PLAYER_BOX / 2.0;
 
-const MAPS: [(&str, &str); 5] = [
+const MAPS: [(&str, &str); 6] = [
     ("village", include_str!("../assets/village.json")),
     ("cabin", include_str!("../assets/cabin.json")),
     ("forest", include_str!("../assets/forest.json")),
     ("town", include_str!("../assets/town.json")),
     ("hollow", include_str!("../assets/hollow.json")),
+    ("hollow2", include_str!("../assets/hollow2.json")),
 ];
 
 fn load(name: &str) -> (TiledMap, MapObjects) {
@@ -96,7 +97,7 @@ fn warps_sit_on_walkable_tiles() {
 
 #[test]
 fn trees_stand_on_open_ground() {
-    for (name, count) in [("village", 9), ("cabin", 0), ("forest", 19), ("town", 9), ("hollow", 0)] {
+    for (name, count) in [("village", 9), ("cabin", 0), ("forest", 19), ("town", 9), ("hollow", 0), ("hollow2", 0)] {
         let (tiled, objects) = load(name);
         assert_eq!(objects.props_of("tree").count(), count, "{name}");
         for tree in objects.props_of("tree") {
@@ -155,7 +156,7 @@ fn pickups_lie_on_open_ground_with_unique_valid_names() {
             }
         }
     }
-    assert_eq!(found, 20, "8 in the village and cabin, 6 in the forest, 2 in the town, 4 in the hollow");
+    assert_eq!(found, 25, "8 in the village and cabin, 6 in the forest, 2 in the town, 5 in the hollow, 4 below it");
 }
 
 #[test]
@@ -190,7 +191,7 @@ fn enemies_stand_on_open_ground_away_from_arrivals_with_valid_groups() {
             }
         }
     }
-    assert_eq!(found, 16, "3 in the village, 4 in the forest, 3 in the town, 6 in the hollow");
+    assert_eq!(found, 20, "3 in the village, 4 in the forest, 3 in the town, 6 in the hollow, 4 below it");
 }
 
 #[test]
@@ -365,5 +366,41 @@ fn the_hollow_is_joined_to_the_town_and_guarded_by_a_golem() {
     for p in hollow.props_of("pickup") {
         let id = p.properties.get_str("item").unwrap();
         assert!(items.get(id).is_some(), "hollow pickup '{}' gives unknown item '{id}'", p.name);
+    }
+}
+
+#[test]
+fn the_second_floor_is_joined_to_the_first_and_its_vault_door_can_be_opened() {
+    let (_, hollow) = load("hollow");
+    let (tiled, below) = load("hollow2");
+    assert!(hollow.warps.iter().any(|w| w.map == "hollow2" && w.spawn == "up_stairs"), "the first floor needs stairs down");
+    assert!(below.warps.iter().any(|w| w.map == "hollow" && w.spawn == "stairs_up"), "the second floor needs stairs up");
+    for kind in ["field", "bed", "barn", "npc", "tree"] {
+        assert_eq!(below.props_of(kind).count(), 0, "the second floor has no {kind}");
+    }
+    let items = engine_rpg::parse_items(include_str!("../assets/data/items.json")).expect("items.json is valid");
+    // Every door names a real key, and that key lies somewhere in the dungeon.
+    let doors: Vec<_> = below.props_of("door").collect();
+    assert_eq!(doors.len(), 1, "the vault door");
+    for door in &doors {
+        let key = door.properties.get_str("key").expect("a door needs a key");
+        assert!(items.get(key).is_some(), "door '{}' needs unknown item '{key}'", door.name);
+        let lying_about = ["hollow", "hollow2"].iter().any(|m| load(m).1.props_of("pickup").any(|p| p.properties.get_str("item") == Some(key)));
+        assert!(lying_about, "the key '{key}' for '{}' can't be found in the dungeon", door.name);
+        assert!(door.rect.size().x > 0.0 && door.rect.size().y > 0.0, "a door needs a box");
+        // The door shuts a corridor: the tiles on both of its short sides are floor, so the rest of the map is reachable only through it.
+        assert!(!overlaps_solid(&tiled, Rect::from_center(door.rect.center(), Vec2::new(4.0, 4.0))), "the door sits in a wall");
+    }
+    for p in below.props_of("pickup") {
+        let id = p.properties.get_str("item").unwrap();
+        assert!(items.get(id).is_some(), "pickup '{}' gives unknown item '{id}'", p.name);
+        for d in &doors {
+            assert!(!d.rect.expand(Vec2::splat(12.0)).contains(p.pos), "pickup '{}' lies in the doorway", p.name);
+        }
+    }
+    // The vault treasure is behind the door: north of the doorway's row.
+    for name in ["vault_sword", "vault_potions", "vault_moss"] {
+        let p = below.props_of("pickup").find(|p| p.name == name).expect(name);
+        assert!(p.pos.y < doors[0].rect.min.y, "'{name}' is not behind the door");
     }
 }
