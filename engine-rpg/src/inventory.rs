@@ -204,26 +204,51 @@ impl Inventory {
     /// Writes the bag into `data` under keys `inv.size`, `inv.count` and
     /// `inv.0`, `inv.1`, ... (each `item_id:count`).
     pub fn save_into(&self, data: &mut SaveData) -> Result<(), SaveError> {
-        data.set("inv.size", self.capacity)?;
-        data.set("inv.count", self.slots.len())?;
+        self.save_under(data, "inv")
+    }
+
+    /// Like [`save_into`](Self::save_into) but under keys starting with
+    /// `prefix` (`chest.size`, `chest.0`, ...), so a game can keep more than
+    /// one bag (a storage chest, say).
+    pub fn save_under(&self, data: &mut SaveData, prefix: &str) -> Result<(), SaveError> {
+        data.set(&format!("{prefix}.size"), self.capacity)?;
+        data.set(&format!("{prefix}.count"), self.slots.len())?;
         for (i, slot) in self.slots.iter().enumerate() {
-            data.set(&format!("inv.{i}"), format!("{}:{}", slot.item, slot.count))?;
+            data.set(&format!("{prefix}.{i}"), format!("{}:{}", slot.item, slot.count))?;
         }
         Ok(())
+    }
+
+    /// Moves up to `qty` of `item` from `from` into `to`. Whatever doesn't
+    /// fit stays in `from`. Returns how many moved (zero if none did).
+    pub fn transfer(from: &mut Inventory, to: &mut Inventory, db: &ItemDb, item: &str, qty: u32) -> Result<u32, InventoryError> {
+        let want = qty.min(from.count(item));
+        if want == 0 {
+            return Ok(0);
+        }
+        let left = to.add(db, item, want)?;
+        let moved = want - left;
+        from.remove(item, moved);
+        Ok(moved)
     }
 
     /// Reads a bag written by [`save_into`](Self::save_into), checking every
     /// stack against `db` (known item, count between 1 and `max_stack`, no
     /// more slots than the bag size).
     pub fn load_from(data: &SaveData, db: &ItemDb) -> Result<Inventory, SaveError> {
-        let size = data.require_u32("inv.size")? as usize;
-        let count = data.require_u32("inv.count")? as usize;
+        Self::load_under(data, db, "inv")
+    }
+
+    /// Reads a bag written by [`save_under`](Self::save_under) with the same `prefix`.
+    pub fn load_under(data: &SaveData, db: &ItemDb, prefix: &str) -> Result<Inventory, SaveError> {
+        let size = data.require_u32(&format!("{prefix}.size"))? as usize;
+        let count = data.require_u32(&format!("{prefix}.count"))? as usize;
         if count > size {
             return Err(SaveError(format!("the save has {count} stacks in a bag of {size}")));
         }
         let mut inv = Inventory::new(size);
         for i in 0..count {
-            let key = format!("inv.{i}");
+            let key = format!("{prefix}.{i}");
             let raw = data.require(&key)?;
             let (item, qty) = raw
                 .split_once(':')
@@ -374,5 +399,38 @@ mod tests {
         let mut data = SaveData::new();
         inv.save_into(&mut data).unwrap();
         assert_eq!(Inventory::load_from(&data, &db).unwrap(), inv);
+    }
+
+    #[test]
+    fn transfer_moves_what_fits_and_keeps_the_rest() {
+        let db = db();
+        let mut from = Inventory::new(4);
+        let mut to = Inventory::new(1);
+        from.add(&db, "apple", 7).unwrap();
+        assert_eq!(Inventory::transfer(&mut from, &mut to, &db, "apple", 3).unwrap(), 3);
+        assert_eq!((from.count("apple"), to.count("apple")), (4, 3));
+        // The target has one slot of up to 5: only 2 more fit.
+        assert_eq!(Inventory::transfer(&mut from, &mut to, &db, "apple", 4).unwrap(), 2);
+        assert_eq!((from.count("apple"), to.count("apple")), (2, 5));
+        assert_eq!(Inventory::transfer(&mut from, &mut to, &db, "apple", 2).unwrap(), 0, "no room");
+        assert_eq!(from.count("apple"), 2);
+        assert_eq!(Inventory::transfer(&mut from, &mut to, &db, "key", 1).unwrap(), 0, "none to move");
+        assert!(Inventory::transfer(&mut from, &mut to, &db, "ghost", 1).unwrap() == 0);
+    }
+
+    #[test]
+    fn a_second_bag_saves_under_its_own_prefix() {
+        let db = db();
+        let mut chest = Inventory::new(6);
+        chest.add(&db, "apple", 7).unwrap();
+        chest.add(&db, "key", 1).unwrap();
+        let mut bag = Inventory::new(2);
+        bag.add(&db, "apple", 1).unwrap();
+        let mut data = SaveData::new();
+        bag.save_into(&mut data).unwrap();
+        chest.save_under(&mut data, "chest").unwrap();
+        assert_eq!(Inventory::load_from(&data, &db).unwrap(), bag);
+        assert_eq!(Inventory::load_under(&data, &db, "chest").unwrap(), chest);
+        assert!(Inventory::load_under(&data, &db, "box").is_err());
     }
 }

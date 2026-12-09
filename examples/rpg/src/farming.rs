@@ -157,3 +157,15 @@ pub fn draw_stairs(renderer: &mut Renderer, camera: &Camera, rect: Rect) {
         renderer.fill_rect_world(camera, at(0.0, h * f, w, 3.0), Color::new(0.5 - f * 0.3, 0.5 - f * 0.3, 0.55 - f * 0.3, 1.0));
     }
 }
+
+/// A wooden storage chest with iron bands and a latch.
+pub fn draw_chest(renderer: &mut Renderer, camera: &Camera, rect: Rect) {
+    let (w, h) = (rect.size().x, rect.size().y);
+    let at = |dx: f32, dy: f32, bw: f32, bh: f32| Rect::from_min_size(rect.min + Vec2::new(dx, dy), Vec2::new(bw, bh));
+    renderer.fill_rect_world(camera, rect, Color::new(0.5, 0.3, 0.12, 1.0));
+    renderer.fill_rect_world(camera, at(0.0, 0.0, w, h * 0.4), Color::new(0.62, 0.4, 0.18, 1.0));
+    renderer.fill_rect_world(camera, at(0.0, h * 0.4 - 2.0, w, 4.0), Color::new(0.3, 0.3, 0.35, 1.0));
+    renderer.fill_rect_world(camera, at(4.0, 0.0, 4.0, h), Color::new(0.3, 0.3, 0.35, 1.0));
+    renderer.fill_rect_world(camera, at(w - 8.0, 0.0, 4.0, h), Color::new(0.3, 0.3, 0.35, 1.0));
+    renderer.fill_rect_world(camera, at(w * 0.5 - 3.0, h * 0.4 - 3.0, 6.0, 8.0), Color::new(0.95, 0.8, 0.2, 1.0));
+}

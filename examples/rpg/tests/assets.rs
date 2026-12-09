@@ -404,3 +404,31 @@ fn the_second_floor_is_joined_to_the_first_and_its_vault_door_can_be_opened() {
         assert!(p.pos.y < doors[0].rect.min.y, "'{name}' is not behind the door");
     }
 }
+
+#[test]
+fn the_cabin_has_a_storage_chest_with_room_to_stand_clear_of_everything() {
+    let (tiled, objects) = load("cabin");
+    let chests: Vec<_> = objects.props_of("chest").collect();
+    assert_eq!(chests.len(), 1);
+    let chest = chests[0].rect;
+    assert!(chest.size().x > 0.0 && chest.size().y > 0.0, "a chest needs a box");
+    assert!(!overlaps_solid(&tiled, chest), "the chest is in a wall");
+    let front = Rect::from_center(Vec2::new(chest.center().x, chest.max.y + 16.0), Vec2::new(20.0, 20.0));
+    assert!(!overlaps_solid(&tiled, front), "nowhere to stand in front of the chest");
+    let margin = chest.expand(Vec2::splat(12.0));
+    for npc in objects.props_of("npc") {
+        assert!(!margin.contains(npc.pos), "'{}' is on the chest", npc.name);
+    }
+    for pickup in objects.props_of("pickup") {
+        assert!(!chest.contains(pickup.pos), "pickup '{}' is under the chest", pickup.name);
+    }
+    for bed in objects.props_of("bed") {
+        assert!(!chest.intersects(bed.rect), "the chest is on the bed");
+    }
+    for spawn in &objects.spawns {
+        assert!(!chest.intersects(body_rect(spawn.pos)), "spawn '{}' is inside the chest", spawn.name);
+    }
+    for warp in &objects.warps {
+        assert!(!chest.intersects(warp.rect), "the chest blocks a warp");
+    }
+}
