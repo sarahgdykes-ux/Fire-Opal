@@ -1,4 +1,5 @@
 use crate::combat::Stats;
+use crate::equipment::Bonus;
 use crate::save::{SaveData, SaveError};
 
 /// The highest level a hero can reach.
@@ -15,12 +16,14 @@ pub struct Hero {
     level: u32,
     xp: u32,
     hp: u32,
+    /// What worn gear adds. Not saved: the game works it out from the gear.
+    bonus: Bonus,
 }
 
 impl Hero {
     /// A level 1 hero at full health.
     pub fn new(name: &str) -> Self {
-        let mut hero = Self { name: name.to_string(), level: 1, xp: 0, hp: 0 };
+        let mut hero = Self { name: name.to_string(), level: 1, xp: 0, hp: 0, bonus: Bonus::default() };
         hero.hp = hero.max_hp();
         hero
     }
@@ -38,19 +41,19 @@ impl Hero {
     }
 
     pub fn max_hp(&self) -> u32 {
-        20 + 6 * (self.level - 1)
+        20 + 6 * (self.level - 1) + self.bonus.max_hp
     }
 
     pub fn attack(&self) -> u32 {
-        6 + 2 * (self.level - 1)
+        6 + 2 * (self.level - 1) + self.bonus.attack
     }
 
     pub fn defense(&self) -> u32 {
-        2 + (self.level - 1)
+        2 + (self.level - 1) + self.bonus.defense
     }
 
     pub fn speed(&self) -> u32 {
-        5 + (self.level - 1)
+        5 + (self.level - 1) + self.bonus.speed
     }
 
     /// Experience needed to go from the current level to the next.
@@ -63,6 +66,18 @@ impl Hero {
         let mut stats = Stats::new(self.max_hp(), self.attack(), self.defense(), self.speed());
         stats.hp = self.hp;
         stats
+    }
+
+    /// The extra stats gear gives right now.
+    pub fn bonus(&self) -> Bonus {
+        self.bonus
+    }
+
+    /// Sets what worn gear adds. Health never goes above the new maximum,
+    /// but raising the maximum doesn't heal.
+    pub fn set_bonus(&mut self, bonus: Bonus) {
+        self.bonus = bonus;
+        self.hp = self.hp.min(self.max_hp());
     }
 
     /// Records how much health the hero has after a fight.
@@ -117,11 +132,18 @@ impl Hero {
     /// Reads what [`save_into`](Self::save_into) wrote, checking it makes
     /// sense (level in range, xp below the next level, hp within max).
     pub fn load_from(data: &SaveData, name: &str) -> Result<Hero, SaveError> {
+        Self::load_from_with(data, name, Bonus::default())
+    }
+
+    /// Like [`load_from`](Self::load_from), for a hero wearing gear that
+    /// adds `bonus` (health may be up to the maximum with the gear on).
+    pub fn load_from_with(data: &SaveData, name: &str, bonus: Bonus) -> Result<Hero, SaveError> {
         let level = data.require_u32("hero.level")?;
         if !(1..=MAX_LEVEL).contains(&level) {
             return Err(SaveError(format!("'hero.level' must be 1 to {MAX_LEVEL}, got {level}")));
         }
         let mut hero = Hero::new(name);
+        hero.bonus = bonus;
         hero.level = level;
         let xp = data.require_u32("hero.xp")?;
         if xp >= hero.xp_to_next() && level < MAX_LEVEL || level == MAX_LEVEL && xp != 0 {
@@ -237,5 +259,30 @@ mod tests {
         assert!(load("30", "5", "1").is_err());
         assert!(load("x", "0", "1").is_err());
         assert!(Hero::load_from(&SaveData::new(), "H").is_err());
+    }
+
+    #[test]
+    fn gear_adds_to_every_stat() {
+        let mut h = Hero::new("H");
+        h.set_bonus(Bonus { max_hp: 10, attack: 3, defense: 2, speed: 1 });
+        assert_eq!((h.max_hp(), h.attack(), h.defense(), h.speed()), (30, 9, 4, 6));
+        assert_eq!(h.stats().max_hp, 30);
+        assert_eq!(h.hp(), 20, "a higher maximum doesn't heal");
+        h.restore_full();
+        assert_eq!(h.hp(), 30);
+        h.set_bonus(Bonus::default());
+        assert_eq!(h.hp(), 20, "taking gear off lowers health to the new maximum");
+    }
+
+    #[test]
+    fn a_hero_wearing_health_gear_can_save_and_load_above_base_health() {
+        let mut h = Hero::new("H");
+        h.set_bonus(Bonus { max_hp: 10, ..Bonus::default() });
+        h.restore_full();
+        let mut data = SaveData::new();
+        h.save_into(&mut data).unwrap();
+        assert!(Hero::load_from(&data, "H").is_err(), "without the gear that health is too much");
+        let back = Hero::load_from_with(&data, "H", Bonus { max_hp: 10, ..Bonus::default() }).unwrap();
+        assert_eq!(back.hp(), 30);
     }
 }

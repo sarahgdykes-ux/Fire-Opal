@@ -20,7 +20,7 @@ use engine_graphics::{font::measure_text, Renderer};
 use engine_input::KeyCode;
 use engine_rpg::{
     find_interaction, wrap_text, y_sort, Calendar, Conversation, CropDb, Direction, Farm, Hero,
-    Inventory, ItemDb, ListMenu, MapObjects, Node, ObjectiveKind, QuestDb, QuestLog, Rng, SaveData, SaveError, Script, SkillDb,
+    EquipSlot, Equipment, Inventory, ItemDb, ListMenu, MapObjects, Node, ObjectiveKind, QuestDb, QuestLog, Rng, SaveData, SaveError, Script, SkillDb,
     Ranch, Skills, SlotState, SpeciesDb, TitleAction, TitleKeys, TitleMode, TitleScreen, TopDownMover, Volume, Wallet,
 };
 use engine_tiled::{Properties, TiledMap};
@@ -82,11 +82,11 @@ const QUEST_ROWS: usize = 5;
 const ITEM_ROWS: usize = 6; // item rows visible in the menu at once
 const PICKUP_SIZE: f32 = 24.0; // world units; walk over it to pick it up
 const TOAST_SECONDS: f32 = 2.5;
-const PAUSE_ENTRIES: [&str; 8] = ["Items", "Skills", "Quests", "Save", "Load", "Volume", "Title", "Close"];
+const PAUSE_ENTRIES: [&str; 9] = ["Items", "Equipment", "Skills", "Quests", "Save", "Load", "Volume", "Title", "Close"];
 /// The entry that goes back to the title screen.
-const TITLE_ENTRY: usize = 6;
+const TITLE_ENTRY: usize = 7;
 /// Which pause-menu entry is the volume slider.
-const VOLUME_ENTRY: usize = 5;
+const VOLUME_ENTRY: usize = 6;
 const START_MAP: &str = "village";
 const START_SPAWN: &str = "start";
 const HERO_NAME: &str = "Hero";
@@ -553,6 +553,7 @@ fn draw_dialogue(renderer: &mut Renderer, talk: &Conversation) {
 enum Screen {
     Main,
     Items,
+    Gear,
     Skills,
     Quests,
 }
@@ -562,6 +563,7 @@ struct Pause {
     screen: Screen,
     main: ListMenu,
     items: ListMenu,
+    gear: ListMenu,
     quests: ListMenu,
     notice: String, // result of the last Save / Load, shown at the bottom
 }
@@ -572,6 +574,7 @@ impl Pause {
             screen: Screen::Main,
             main: ListMenu::new(PAUSE_ENTRIES.len(), PAUSE_ENTRIES.len()),
             items: ListMenu::new(inventory.len(), ITEM_ROWS),
+            gear: ListMenu::new(EquipSlot::ALL.len(), EquipSlot::ALL.len()),
             quests: ListMenu::new(active_quests, QUEST_ROWS),
             notice: String::new(),
         }
@@ -589,6 +592,8 @@ enum PauseAction {
     Title,
     /// Use the item in this bag slot.
     Use(usize),
+    /// Take off the gear in this slot.
+    TakeOff(EquipSlot),
 }
 
 fn draw_pause(
@@ -603,6 +608,7 @@ fn draw_pause(
     volume: Volume,
     muted: bool,
     quests: (&QuestDb, &QuestLog, &SpeciesDb),
+    equipment: &Equipment,
 ) {
     let (w, h) = (renderer.width() as f32, renderer.height() as f32);
     let (pw, ph) = (440.0_f32.min(w - 20.0), 320.0_f32.min(h - 20.0));
@@ -647,6 +653,40 @@ fn draw_pause(
             renderer.draw_text(x, y + 12, &status, Color::new(0.8, 0.9, 1.0, 1.0), 1);
             let when = format!("{}  {}", calendar.date_text(), calendar.clock_text());
             renderer.draw_text(x, y + 28, &when, Color::new(0.8, 0.9, 1.0, 1.0), 1);
+        }
+        Screen::Gear => {
+            renderer.draw_text(x, y, "Equipment", gold, TEXT_SCALE);
+            y += 32;
+            let bonus = hero.bonus();
+            let stat = |label: &str, total: u32, extra: u32| if extra > 0 { format!("{label} {total} (+{extra})") } else { format!("{label} {total}") };
+            let line = format!(
+                "{}   {}   {}   {}",
+                stat("HP", hero.max_hp(), bonus.max_hp),
+                stat("ATK", hero.attack(), bonus.attack),
+                stat("DEF", hero.defense(), bonus.defense),
+                stat("SPD", hero.speed(), bonus.speed)
+            );
+            renderer.draw_text(x + 8, y, &line, Color::new(0.8, 0.8, 0.8, 1.0), 1);
+            y += 24;
+            for (i, slot) in EquipSlot::ALL.iter().enumerate() {
+                let selected = pause.gear.selected() == Some(i);
+                let item = equipment.get(*slot).and_then(|id| db.get(id));
+                let label = match item {
+                    Some(d) => format!("{} {}: {}", if selected { ">" } else { " " }, slot.label(), d.name),
+                    None => format!("{} {}: (nothing)", if selected { ">" } else { " " }, slot.label()),
+                };
+                let color = if selected { gold } else if item.is_some() { Color::WHITE } else { Color::new(0.6, 0.6, 0.65, 1.0) };
+                renderer.draw_text(x + 8, y, &label, color, TEXT_SCALE);
+                y += LINE_HEIGHT;
+            }
+            if let Some(d) = pause.gear.selected().and_then(|i| EquipSlot::ALL.get(i)).and_then(|s| equipment.get(*s)).and_then(|id| db.get(id)) {
+                let mut dy = (rect.max.y - 56.0) as i32;
+                if let Some(e) = d.equip {
+                    renderer.draw_text(x, dy, &e.bonus.text(), gold, 1);
+                    dy += 14;
+                }
+                renderer.draw_text(x, dy, &d.description, Color::new(0.8, 0.8, 0.8, 1.0), 1);
+            }
         }
         Screen::Skills => {
             renderer.draw_text(x, y, "Skills", gold, TEXT_SCALE);
@@ -728,6 +768,9 @@ fn draw_pause(
                 if let Some(def) = db.get(&slot.item) {
                     let max_width = pw - 2.0 * BOX_PADDING;
                     let mut dy = (rect.max.y - 56.0) as i32;
+                    if let Some(e) = def.equip {
+                        renderer.draw_text(x, dy - 14, &format!("{}: {}", e.slot.label(), e.bonus.text()), gold, 1);
+                    }
                     for line in wrap_text(&def.description, max_width, |t| measure_text(t, 1).0 as f32) {
                         renderer.draw_text(x, dy, &line, Color::new(0.8, 0.8, 0.8, 1.0), 1);
                         dy += 12;
@@ -741,8 +784,9 @@ fn draw_pause(
     }
     let hint = match pause.screen {
         Screen::Main => "W/S: choose   E: select   A/D: volume   Tab: close",
-        Screen::Items => "W/S: choose   E: use   Tab: back",
+        Screen::Items => "W/S: choose   E: use or wear   Tab: back",
         Screen::Skills => "Tab: back",
+        Screen::Gear => "W/S: choose   E: take off   Tab: back",
         Screen::Quests => "W/S: choose   Tab: back",
     };
     renderer.draw_text(x, (rect.max.y - 14.0) as i32, hint, Color::new(0.6, 0.6, 0.6, 1.0), 1);
@@ -846,6 +890,7 @@ struct RpgGame {
     music_handle: Option<SoundHandle>,
     gold: Wallet,
     quests: QuestLog,
+    equipment: Equipment,
     shop: Option<ShopScreen>,
     ranch: Ranch,
     species: SpeciesDb,
@@ -913,6 +958,7 @@ impl RpgGame {
             skill_db,
             gold: Wallet::new(START_GOLD),
             quests: QuestLog::new(),
+            equipment: Equipment::new(),
             shop: None,
             ranch: Ranch::new(creatures::RANCH_CAPACITY),
             species: creatures::species_db(&items::item_db()),
@@ -1522,16 +1568,20 @@ impl RpgGame {
                                 PauseAction::Nothing
                             }
                             Some(1) => {
-                                pause.screen = Screen::Skills;
+                                pause.screen = Screen::Gear;
                                 PauseAction::Nothing
                             }
                             Some(2) => {
+                                pause.screen = Screen::Skills;
+                                PauseAction::Nothing
+                            }
+                            Some(3) => {
                                 pause.screen = Screen::Quests;
                                 pause.quests.set_len(active_quests);
                                 PauseAction::Nothing
                             }
-                            Some(3) => PauseAction::Save,
-                            Some(4) => PauseAction::Load,
+                            Some(4) => PauseAction::Save,
+                            Some(5) => PauseAction::Load,
                             Some(VOLUME_ENTRY) => PauseAction::Nothing,
                             Some(TITLE_ENTRY) => PauseAction::Title,
                             _ => PauseAction::Close,
@@ -1545,6 +1595,23 @@ impl RpgGame {
                         pause.screen = Screen::Main;
                     }
                     PauseAction::Nothing
+                }
+                Screen::Gear => {
+                    if up {
+                        pause.gear.prev();
+                    }
+                    if down {
+                        pause.gear.next();
+                    }
+                    if back {
+                        pause.screen = Screen::Main;
+                        PauseAction::Nothing
+                    } else if confirm {
+                        pause.notice.clear();
+                        pause.gear.selected().and_then(|i| EquipSlot::ALL.get(i)).map_or(PauseAction::Nothing, |s| PauseAction::TakeOff(*s))
+                    } else {
+                        PauseAction::Nothing
+                    }
                 }
                 Screen::Quests => {
                     if up {
@@ -1581,6 +1648,7 @@ impl RpgGame {
             PauseAction::Nothing => {}
             PauseAction::Close => self.pause = None,
             PauseAction::Use(slot) => self.use_item(slot),
+            PauseAction::TakeOff(slot) => self.take_off(slot),
             PauseAction::Title => {
                 self.pause = None;
                 self.show_title();
@@ -1712,7 +1780,44 @@ impl RpgGame {
                     format!("{} restored {restored} HP.", def.name)
                 }
             }
+            Some(def) if def.equip.is_some() => {
+                let name = def.name.clone();
+                match self.equipment.equip(&mut self.inventory, &self.assets.db, &id) {
+                    Ok((_, replaced)) => {
+                        self.refresh_gear();
+                        self.play(Sfx::Pickup);
+                        match replaced.and_then(|r| self.assets.db.get(&r).map(|d| d.name.clone())) {
+                            Some(old) => format!("Wearing {name}. {old} went back in the bag."),
+                            None => format!("Wearing {name}."),
+                        }
+                    }
+                    Err(e) => e.to_string(),
+                }
+            }
             _ => "That can't be used here.".to_string(),
+        };
+        let bag_len = self.inventory.len();
+        if let Some(pause) = self.pause.as_mut() {
+            pause.items.set_len(bag_len);
+            pause.notice = notice;
+        }
+    }
+
+    /// Works out what the worn gear adds and gives it to the hero.
+    fn refresh_gear(&mut self) {
+        self.hero.set_bonus(self.equipment.bonus(&self.assets.db));
+    }
+
+    /// Takes off the gear in `slot` (from the Equipment page).
+    fn take_off(&mut self, slot: EquipSlot) {
+        let notice = match self.equipment.unequip(&mut self.inventory, &self.assets.db, slot) {
+            Ok(item) => {
+                self.refresh_gear();
+                self.play(Sfx::Pickup);
+                let name = self.assets.db.get(&item).map_or(item.as_str(), |d| d.name.as_str());
+                format!("Took off {name}.")
+            }
+            Err(e) => e.to_string(),
         };
         let bag_len = self.inventory.len();
         if let Some(pause) = self.pause.as_mut() {
@@ -1738,6 +1843,7 @@ impl RpgGame {
         self.ranch.save_into(&mut data)?;
         self.volume.save_into(&mut data)?;
         self.quests.save_into(&mut data)?;
+        self.equipment.save_into(&mut data)?;
         let mut defeated: Vec<&String> = self.defeated.iter().collect();
         defeated.sort();
         for key in defeated {
@@ -1764,10 +1870,16 @@ impl RpgGame {
             data.keys_with_prefix("picked.").map(|k| k["picked.".len()..].to_string()).collect();
 
         // Saves from before combat have no hero: start fresh rather than refuse them.
+        // Older saves wear nothing.
+        let equipment = Equipment::load_from(data, &self.assets.db)?;
+        let bonus = equipment.bonus(&self.assets.db);
         let hero = if data.get("hero.level").is_some() {
-            Hero::load_from(data, HERO_NAME)?
+            Hero::load_from_with(data, HERO_NAME, bonus)?
         } else {
-            Hero::new(HERO_NAME)
+            let mut hero = Hero::new(HERO_NAME);
+            hero.set_bonus(bonus);
+            hero.restore_full();
+            hero
         };
         if hero.hp() == 0 {
             return Err(SaveError("'hero.hp' must be at least 1".into()));
@@ -1807,6 +1919,7 @@ impl RpgGame {
         self.gold = gold;
         self.ranch = ranch;
         self.quests = quests;
+        self.equipment = equipment;
         if let Some(volume) = volume {
             self.volume = volume;
             self.volume_dirty = true;
@@ -2233,7 +2346,7 @@ impl Game for RpgGame {
                 ranch_screen.draw(renderer, &self.species, &self.assets.db, &self.ranch);
             }
             if let Some(pause) = &self.pause {
-                draw_pause(renderer, pause, &self.inventory, &self.assets.db, &self.hero, &self.calendar, &self.skills, &self.skill_db, self.volume, self.muted, (&self.assets.quests, &self.quests, &self.species));
+                draw_pause(renderer, pause, &self.inventory, &self.assets.db, &self.hero, &self.calendar, &self.skills, &self.skill_db, self.volume, self.muted, (&self.assets.quests, &self.quests, &self.species), &self.equipment);
             }
             if let Some(battle) = &self.battle {
                 battle.draw(renderer); // covers the whole screen
@@ -2648,6 +2761,7 @@ mod tests {
         stand_on(&mut game, "apple1");
         game.step(1.0 / 60.0);
         game.open_pause();
+        game.update_pause(false, false, false, true); // Equipment
         game.update_pause(false, false, false, true); // Skills
         game.update_pause(false, false, false, true); // Quests
         game.update_pause(false, false, false, true); // Save
@@ -2668,8 +2782,8 @@ mod tests {
         let mut game = game_with_save_file("nofile");
         let before = (game.pos, game.tips);
         game.open_pause();
-        for _ in 0..4 {
-            game.update_pause(false, false, false, true); // Skills, Quests, Save, Load
+        for _ in 0..5 {
+            game.update_pause(false, false, false, true); // Equipment, Skills, Quests, Save, Load
         }
         game.update_pause(true, false, false, false);
         assert!(game.pause.as_ref().unwrap().notice.contains("couldn't read"));
@@ -3612,6 +3726,7 @@ mod tests {
     fn skills_show_in_the_pause_menu() {
         let mut game = RpgGame::new();
         game.open_pause();
+        game.update_pause(false, false, false, true); // Equipment
         game.update_pause(false, false, false, true); // Skills
         game.update_pause(true, false, false, false);
         assert_eq!(game.pause.as_ref().unwrap().screen, Screen::Skills);
@@ -3621,7 +3736,7 @@ mod tests {
         game.skills.gain(FARMING, 1_000_000).unwrap(); // a maxed skill draws too
         game.update_pause(true, false, false, false);
         let pause = game.pause.as_ref().unwrap();
-        draw_pause(&mut renderer, pause, &game.inventory, &game.assets.db, &game.hero, &game.calendar, &game.skills, &game.skill_db, game.volume, game.muted, (&game.assets.quests, &game.quests, &game.species));
+        draw_pause(&mut renderer, pause, &game.inventory, &game.assets.db, &game.hero, &game.calendar, &game.skills, &game.skill_db, game.volume, game.muted, (&game.assets.quests, &game.quests, &game.species), &game.equipment);
     }
 
     /// Moves the pause menu's cursor onto the Volume entry.
@@ -3729,7 +3844,7 @@ mod tests {
         for muted in [false, true] {
             game.muted = muted;
             let pause = game.pause.as_ref().unwrap();
-            draw_pause(&mut renderer, pause, &game.inventory, &game.assets.db, &game.hero, &game.calendar, &game.skills, &game.skill_db, game.volume, game.muted, (&game.assets.quests, &game.quests, &game.species));
+            draw_pause(&mut renderer, pause, &game.inventory, &game.assets.db, &game.hero, &game.calendar, &game.skills, &game.skill_db, game.volume, game.muted, (&game.assets.quests, &game.quests, &game.species), &game.equipment);
         }
     }
 
@@ -3794,7 +3909,7 @@ mod tests {
         game.show_title();
         game.update_title(title_keys(true, false)); // new game, slot 1
         game.gold.add(77).unwrap();
-        pause_select(&mut game, 3); // Save
+        pause_select(&mut game, 4); // Save
         assert!(game.save_dir.join(SAVE_SLOTS[0]).exists());
 
         game.gold = Wallet::new(0);
@@ -3925,6 +4040,7 @@ mod tests {
         talk_to(&mut game, "Elder"); // hand in
         assert_eq!(game.gold.gold(), gold + 40);
         assert_eq!(game.inventory.count("potion"), potions + 2);
+        assert_eq!(game.inventory.count("wooden_sword"), 1, "the first quest gives the first weapon");
         assert!(game.hero.xp() != xp || game.hero.level() > 1, "experience was paid");
         assert_eq!(game.quests.done_count(), 1);
         assert!(game.quests.active().is_empty());
@@ -3944,7 +4060,7 @@ mod tests {
         talk_to(&mut game, "Elder");
         assert_eq!(game.quests.done_count(), 0);
         assert_eq!(game.gold.gold(), gold, "nothing is paid while the bag is full");
-        game.inventory.remove("apple", 1);
+        game.inventory = Inventory::new(2); // room for the sword and the potions
         talk_to(&mut game, "Elder");
         assert_eq!(game.quests.done_count(), 1);
     }
@@ -4056,17 +4172,17 @@ mod tests {
     fn the_quest_page_lists_active_quests() {
         let mut game = RpgGame::new();
         let mut renderer = Renderer::new(800, 600);
-        pause_select(&mut game, 2); // Quests (empty)
+        pause_select(&mut game, 3); // Quests (empty)
         assert_eq!(game.pause.as_ref().unwrap().screen, Screen::Quests);
         let draw = |game: &RpgGame, renderer: &mut Renderer| {
             let pause = game.pause.as_ref().unwrap();
-            draw_pause(renderer, pause, &game.inventory, &game.assets.db, &game.hero, &game.calendar, &game.skills, &game.skill_db, game.volume, game.muted, (&game.assets.quests, &game.quests, &game.species));
+            draw_pause(renderer, pause, &game.inventory, &game.assets.db, &game.hero, &game.calendar, &game.skills, &game.skill_db, game.volume, game.muted, (&game.assets.quests, &game.quests, &game.species), &game.equipment);
         };
         draw(&game, &mut renderer);
         game.update_pause(false, true, false, false); // back
         game.quests.accept(&game.assets.quests, "slime_trouble").unwrap();
         game.pause = None;
-        pause_select(&mut game, 2);
+        pause_select(&mut game, 3);
         assert_eq!(game.pause.as_ref().unwrap().quests.len(), 1);
         draw(&game, &mut renderer);
         game.update_pause(false, true, false, false);
@@ -4137,6 +4253,196 @@ mod tests {
         }
         for q in game.assets.quests.iter() {
             assert!(npc_quests.contains(&q.id), "nobody gives '{}'", q.id);
+        }
+    }
+
+    /// Opens the Items page and uses (wears) the first bag slot holding `item`.
+    fn wear(game: &mut RpgGame, item: &str) -> String {
+        let slot = game.inventory.slots().iter().position(|s| s.item == item).expect("the item is in the bag");
+        if game.pause.is_none() {
+            game.open_pause();
+        }
+        game.use_item(slot);
+        game.pause.as_ref().unwrap().notice.clone()
+    }
+
+    #[test]
+    fn wearing_gear_from_the_bag_raises_stats_and_swapping_returns_the_old_piece() {
+        let mut game = RpgGame::new();
+        let base = (game.hero.attack(), game.hero.defense(), game.hero.speed(), game.hero.max_hp());
+        give(&mut game, "wooden_sword", 1);
+        give(&mut game, "iron_sword", 1);
+        assert!(wear(&mut game, "wooden_sword").contains("Wearing Wooden Sword"));
+        assert_eq!(game.hero.attack(), base.0 + 3);
+        assert_eq!(game.inventory.count("wooden_sword"), 0);
+        assert_eq!(game.equipment.get(EquipSlot::Weapon), Some("wooden_sword"));
+        assert_eq!(game.hero.stats().attack, base.0 + 3, "battles use the gear's stats");
+
+        let notice = wear(&mut game, "iron_sword");
+        assert!(notice.contains("Wooden Sword went back"), "{notice}");
+        assert_eq!(game.hero.attack(), base.0 + 7);
+        assert_eq!(game.inventory.count("wooden_sword"), 1);
+
+        give(&mut game, "leather_vest", 1);
+        give(&mut game, "sprint_charm", 1);
+        wear(&mut game, "leather_vest");
+        wear(&mut game, "sprint_charm");
+        assert_eq!((game.hero.defense(), game.hero.speed()), (base.1 + 3, base.2 + 3));
+        assert_eq!(game.hero.max_hp(), base.3);
+    }
+
+    #[test]
+    fn health_gear_raises_the_maximum_without_healing_and_comes_off_cleanly() {
+        let mut game = RpgGame::new();
+        give(&mut game, "iron_mail", 1);
+        wear(&mut game, "iron_mail");
+        assert_eq!(game.hero.max_hp(), 30);
+        assert_eq!(game.hero.hp(), 20, "no free healing");
+        game.hero.restore_full();
+        game.take_off(EquipSlot::Armor);
+        assert_eq!(game.hero.max_hp(), 20);
+        assert_eq!(game.hero.hp(), 20, "health drops to the new maximum");
+        assert_eq!(game.inventory.count("iron_mail"), 1);
+        assert_eq!(game.equipment.get(EquipSlot::Armor), None);
+    }
+
+    #[test]
+    fn the_equipment_page_takes_gear_off_and_a_full_bag_refuses() {
+        let mut game = RpgGame::new();
+        give(&mut game, "wooden_sword", 1);
+        wear(&mut game, "wooden_sword");
+        game.pause = None;
+        pause_select(&mut game, 1); // Equipment
+        assert_eq!(game.pause.as_ref().unwrap().screen, Screen::Gear);
+
+        // A full bag can't take it back.
+        let filler: Vec<String> = game.assets.db.iter().filter(|d| d.equip.is_none()).map(|d| d.id.clone()).collect();
+        game.inventory = Inventory::new(1);
+        game.inventory.add(&game.assets.db, &filler[0], 1).unwrap();
+        game.update_pause(true, false, false, false);
+        assert!(game.pause.as_ref().unwrap().notice.contains("full"));
+        assert_eq!(game.equipment.get(EquipSlot::Weapon), Some("wooden_sword"), "still worn");
+
+        game.inventory = Inventory::new(4);
+        game.update_pause(true, false, false, false);
+        assert!(game.pause.as_ref().unwrap().notice.contains("Took off Wooden Sword"));
+        assert_eq!(game.equipment.get(EquipSlot::Weapon), None);
+        assert_eq!(game.hero.attack(), 6);
+
+        // Empty slots say so and change nothing.
+        game.update_pause(false, false, false, true); // Armor
+        game.update_pause(true, false, false, false);
+        assert!(game.pause.as_ref().unwrap().notice.contains("Nothing is worn"));
+        game.update_pause(false, true, false, false);
+        assert_eq!(game.pause.as_ref().unwrap().screen, Screen::Main);
+    }
+
+    #[test]
+    fn gear_non_gear_and_pages_draw() {
+        let mut game = RpgGame::new();
+        let mut renderer = Renderer::new(800, 600);
+        give(&mut game, "iron_mail", 1);
+        give(&mut game, "heart_charm", 1);
+        wear(&mut game, "iron_mail");
+        game.pause = None;
+        pause_select(&mut game, 1);
+        for _ in 0..3 {
+            let pause = game.pause.as_ref().unwrap();
+            draw_pause(&mut renderer, pause, &game.inventory, &game.assets.db, &game.hero, &game.calendar, &game.skills, &game.skill_db, game.volume, game.muted, (&game.assets.quests, &game.quests, &game.species), &game.equipment);
+            game.update_pause(false, false, false, true);
+        }
+        // The Items page with gear selected.
+        game.pause = None;
+        game.open_pause();
+        game.update_pause(true, false, false, false);
+        let pause = game.pause.as_ref().unwrap();
+        draw_pause(&mut renderer, pause, &game.inventory, &game.assets.db, &game.hero, &game.calendar, &game.skills, &game.skill_db, game.volume, game.muted, (&game.assets.quests, &game.quests, &game.species), &game.equipment);
+    }
+
+    #[test]
+    fn worn_gear_survives_a_save_and_old_saves_wear_nothing() {
+        let mut game = game_with_save_file("gear");
+        give(&mut game, "iron_mail", 1);
+        give(&mut game, "wooden_sword", 1);
+        wear(&mut game, "iron_mail");
+        wear(&mut game, "wooden_sword");
+        game.hero.restore_full(); // 30/30 only because of the mail
+        game.save_game(&game.save_path.clone()).unwrap();
+
+        let mut fresh = RpgGame::new();
+        fresh.load_game(&game.save_path).unwrap();
+        assert_eq!(fresh.equipment, game.equipment);
+        assert_eq!(fresh.hero.max_hp(), 30);
+        assert_eq!(fresh.hero.hp(), 30);
+        assert_eq!(fresh.hero.attack(), game.hero.attack());
+        assert_eq!(fresh.inventory, game.inventory);
+
+        let text: String = game.to_save().unwrap().to_text().lines().filter(|l| !l.starts_with("equip.")).collect::<Vec<_>>().join("\n");
+        let old = SaveData::from_text(&(text + "\n"));
+        // Without the mail the saved 30 HP is too much for a level 1 hero, which is refused...
+        assert!(fresh.apply_save(&old.unwrap()).is_err());
+        // ...but a save made without gear loads fine and wears nothing.
+        let plain = RpgGame::new();
+        let data = plain.to_save().unwrap();
+        fresh.apply_save(&data).unwrap();
+        assert_eq!(fresh.equipment, Equipment::new());
+        assert_eq!(fresh.hero.attack(), 6);
+        cleanup(&game);
+    }
+
+    #[test]
+    fn a_damaged_gear_save_is_refused_and_changes_nothing() {
+        let mut game = RpgGame::new();
+        give(&mut game, "wooden_sword", 1);
+        wear(&mut game, "wooden_sword");
+        let before = (game.equipment.clone(), game.hero.attack());
+        for (key, value) in [("equip.weapon", "leather_vest"), ("equip.weapon", "apple"), ("equip.weapon", "ghost"), ("equip.hat", "wooden_sword")] {
+            let mut data = RpgGame::new().to_save().unwrap();
+            data.set(key, value).unwrap();
+            assert!(game.apply_save(&data).is_err(), "{key}={value}");
+            assert_eq!((game.equipment.clone(), game.hero.attack()), before);
+        }
+    }
+
+    #[test]
+    fn a_new_game_starts_with_nothing_worn() {
+        let mut game = game_with_save_file("gear_new");
+        give(&mut game, "wooden_sword", 1);
+        wear(&mut game, "wooden_sword");
+        game.pause = None;
+        game.start_new_game(1);
+        assert_eq!(game.equipment, Equipment::new());
+        assert_eq!(game.hero.attack(), 6);
+        cleanup(&game);
+    }
+
+    #[test]
+    fn the_stores_stock_gear_for_less_than_it_is_worth_to_nobody_else() {
+        let game = RpgGame::new();
+        let items = &game.assets.db;
+        let gear: Vec<&str> = items.iter().filter(|d| d.equip.is_some()).map(|d| d.id.as_str()).collect();
+        assert_eq!(gear.len(), 6);
+        for id in ["general", "forager"] {
+            let shop = shops::shop(items, id).unwrap();
+            for season in [Season::Spring, Season::Summer, Season::Autumn, Season::Winter] {
+                for listing in shop.stock(season) {
+                    if gear.contains(&listing.item.as_str()) {
+                        let worth = items.get(&listing.item).unwrap().value;
+                        assert!(listing.price > worth, "{} sells for {worth} but costs only {}", listing.item, listing.price);
+                    }
+                }
+            }
+        }
+        // Every piece of gear can be bought somewhere or is a quest reward.
+        let mut obtainable: Vec<String> = Vec::new();
+        for id in ["general", "forager"] {
+            obtainable.extend(shops::shop(items, id).unwrap().stock(Season::Spring).iter().map(|l| l.item.clone()));
+        }
+        for q in game.assets.quests.iter() {
+            obtainable.extend(q.reward.items.iter().map(|(i, _)| i.clone()));
+        }
+        for g in gear {
+            assert!(obtainable.iter().any(|o| o == g), "{g} can't be obtained");
         }
     }
 

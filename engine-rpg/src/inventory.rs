@@ -1,5 +1,6 @@
 use std::fmt;
 
+use crate::equipment::Equip;
 use crate::save::{SaveData, SaveError};
 
 /// Something wrong with an item definition or an inventory operation.
@@ -29,12 +30,20 @@ pub struct ItemDef {
     pub heal: u32,
     /// What a shop pays for one (0 = cannot be sold).
     pub value: u32,
+    /// Set for gear: the slot it is worn in and what it adds.
+    pub equip: Option<Equip>,
 }
 
 impl ItemDef {
     /// A stackable-to-99 item with icon 0.
     pub fn new(id: &str, name: &str, description: &str) -> Self {
-        Self { id: id.into(), name: name.into(), description: description.into(), max_stack: 99, icon: 0, heal: 0, value: 0 }
+        Self { id: id.into(), name: name.into(), description: description.into(), max_stack: 99, icon: 0, heal: 0, value: 0, equip: None }
+    }
+
+    /// Makes this item gear.
+    pub fn with_equip(mut self, equip: Equip) -> Self {
+        self.equip = Some(equip);
+        self
     }
 
     pub fn with_max_stack(mut self, max_stack: u32) -> Self {
@@ -82,6 +91,9 @@ impl ItemDb {
             }
             if item.max_stack == 0 {
                 return Err(InventoryError(format!("item '{}' must stack to at least 1", item.id)));
+            }
+            if item.equip.is_some() && item.max_stack != 1 {
+                return Err(InventoryError(format!("item '{}' is gear, so it can't stack (max_stack must be 1)", item.id)));
             }
         }
         Ok(ItemDb { items })

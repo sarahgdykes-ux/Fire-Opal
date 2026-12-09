@@ -23,7 +23,7 @@ fn put(tex: &mut Texture, icon: u32, x: i32, y: i32, w: i32, h: i32, color: Colo
 
 /// A sheet of 16x16 icons, in the order of the items' `icon` numbers.
 pub fn make_item_sheet() -> SpriteSheet {
-    let mut tex = Texture::new(ICON * 16, ICON);
+    let mut tex = Texture::new(ICON * 22, ICON);
 
     // 0: apple
     let red = Color::new(0.85, 0.15, 0.15, 1.0);
@@ -127,6 +127,54 @@ pub fn make_item_sheet() -> SpriteSheet {
     put(&mut tex, 15, 3, 8, 10, 3, fur);
     put(&mut tex, 15, 5, 5, 6, 8, fur);
     put(&mut tex, 15, 6, 10, 4, 2, Color::new(0.97, 0.9, 0.75, 1.0));
+
+    let steel = Color::new(0.8, 0.85, 0.9, 1.0);
+    let dark_steel = Color::new(0.5, 0.55, 0.62, 1.0);
+    let hilt = Color::new(0.45, 0.28, 0.12, 1.0);
+    // 16: wooden sword
+    let wood = Color::new(0.72, 0.5, 0.25, 1.0);
+    for i in 0..9 {
+        put(&mut tex, 16, 10 - i, 2 + i, 2, 2, wood);
+    }
+    put(&mut tex, 16, 3, 10, 5, 2, hilt); // guard
+    put(&mut tex, 16, 3, 11, 2, 4, hilt); // grip
+    // 17: iron sword
+    for i in 0..9 {
+        put(&mut tex, 17, 10 - i, 2 + i, 2, 2, steel);
+        put(&mut tex, 17, 11 - i, 3 + i, 1, 1, dark_steel);
+    }
+    put(&mut tex, 17, 2, 10, 6, 2, Color::new(0.9, 0.75, 0.2, 1.0)); // guard
+    put(&mut tex, 17, 3, 11, 2, 4, hilt); // grip
+    // 18: leather vest
+    let leather = Color::new(0.6, 0.38, 0.18, 1.0);
+    put(&mut tex, 18, 3, 3, 10, 11, leather);
+    put(&mut tex, 18, 1, 3, 3, 5, leather); // shoulders
+    put(&mut tex, 18, 12, 3, 3, 5, leather);
+    put(&mut tex, 18, 6, 3, 4, 3, Color::TRANSPARENT); // neck
+    put(&mut tex, 18, 7, 6, 2, 8, Color::new(0.4, 0.25, 0.1, 1.0)); // lacing
+    // 19: iron mail
+    put(&mut tex, 19, 3, 3, 10, 11, dark_steel);
+    put(&mut tex, 19, 1, 3, 3, 5, steel);
+    put(&mut tex, 19, 12, 3, 3, 5, steel);
+    put(&mut tex, 19, 6, 3, 4, 3, Color::TRANSPARENT);
+    for row in 0..4 {
+        put(&mut tex, 19, 4, 6 + row * 2, 8, 1, steel); // rings of mail
+    }
+    // 20: sprint charm (a feather on a cord)
+    let cord = Color::new(0.5, 0.35, 0.2, 1.0);
+    put(&mut tex, 20, 7, 1, 2, 4, cord);
+    put(&mut tex, 20, 6, 4, 4, 1, cord);
+    put(&mut tex, 20, 6, 5, 4, 9, Color::new(0.9, 0.95, 1.0, 1.0)); // feather
+    put(&mut tex, 20, 7, 5, 2, 10, Color::new(0.6, 0.75, 0.95, 1.0)); // quill
+    // 21: heart charm (a red stone on a cord)
+    let red_stone = Color::new(0.85, 0.15, 0.25, 1.0);
+    put(&mut tex, 21, 7, 1, 2, 3, cord);
+    put(&mut tex, 21, 3, 5, 4, 4, red_stone);
+    put(&mut tex, 21, 9, 5, 4, 4, red_stone);
+    put(&mut tex, 21, 4, 9, 8, 2, red_stone);
+    put(&mut tex, 21, 6, 11, 4, 2, red_stone);
+    put(&mut tex, 21, 7, 13, 2, 1, red_stone);
+    put(&mut tex, 21, 4, 6, 2, 2, Color::new(1.0, 0.6, 0.65, 1.0)); // shine
 
     SpriteSheet::new(tex, ICON, ICON)
 }

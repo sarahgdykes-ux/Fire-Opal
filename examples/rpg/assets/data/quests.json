@@ -4,11 +4,11 @@
       "id": "slime_trouble",
       "name": "Slime Trouble",
       "description": "The Elder wants the slimes around the village cleared out.",
-      "offer": "Slimes have been creeping into the village and trampling the gardens.\n\nCould you beat back two of them? Take this as thanks if you do.",
+      "offer": "Slimes have been creeping into the village and trampling the gardens.\n\nCould you beat back two of them? Take this sword and these potions as thanks if you do.",
       "progress": "Two slimes, remember? They are still out there in the fields.",
       "done": "Wonderful, the gardens are safe again!\n\nHere is your reward. You have earned it.",
       "objectives": [ { "kind": "defeat", "target": "slime", "count": 2 } ],
-      "reward": { "gold": 40, "xp": 15, "items": [ { "item": "potion", "qty": 2 } ] }
+      "reward": { "gold": 40, "xp": 15, "items": [ { "item": "wooden_sword" }, { "item": "potion", "qty": 2 } ] }
     },
     {
       "id": "first_harvest",

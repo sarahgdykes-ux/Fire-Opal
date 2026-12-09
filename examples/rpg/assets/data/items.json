@@ -15,6 +15,12 @@
     {"id": "mushroom", "name": "Mushroom", "description": "A fat red-capped mushroom. Best cooked.", "icon": 12, "heal": 7, "value": 18},
     {"id": "berry", "name": "Forest Berries", "description": "Tart and sweet, stains your fingers.", "icon": 13, "heal": 4, "value": 10},
     {"id": "spore_dust", "name": "Spore Dust", "description": "Makes you sneeze. Alchemists love it.", "icon": 14, "value": 30},
-    {"id": "fox_fur", "name": "Fox Fur", "description": "Warm, thick and russet.", "icon": 15, "value": 75}
+    {"id": "fox_fur", "name": "Fox Fur", "description": "Warm, thick and russet.", "icon": 15, "value": 75},
+    {"id": "wooden_sword", "name": "Wooden Sword", "description": "A practice sword. Better than bare hands.", "icon": 16, "value": 30, "equip": {"slot": "weapon", "attack": 3}},
+    {"id": "iron_sword", "name": "Iron Sword", "description": "Plain, heavy and sharp.", "icon": 17, "value": 120, "equip": {"slot": "weapon", "attack": 7}},
+    {"id": "leather_vest", "name": "Leather Vest", "description": "Stiff, scuffed and surprisingly warm.", "icon": 18, "value": 30, "equip": {"slot": "armor", "defense": 3}},
+    {"id": "iron_mail", "name": "Iron Mail", "description": "Heavy rings of iron. You will feel every step.", "icon": 19, "value": 140, "equip": {"slot": "armor", "defense": 6, "max_hp": 10}},
+    {"id": "sprint_charm", "name": "Sprint Charm", "description": "A feather on a cord. You feel lighter.", "icon": 20, "value": 60, "equip": {"slot": "charm", "speed": 3}},
+    {"id": "heart_charm", "name": "Heart Charm", "description": "A warm red stone that beats softly.", "icon": 21, "value": 80, "equip": {"slot": "charm", "max_hp": 20}}
   ]
 }
