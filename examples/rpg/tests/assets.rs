@@ -9,10 +9,11 @@ const SCALE: f32 = 2.0;
 const PLAYER_BOX: f32 = 20.0; // keep in step with src/main.rs
 const FEET_OFFSET: f32 = PLAYER_BOX / 2.0;
 
-const MAPS: [(&str, &str); 3] = [
+const MAPS: [(&str, &str); 4] = [
     ("village", include_str!("../assets/village.json")),
     ("cabin", include_str!("../assets/cabin.json")),
     ("forest", include_str!("../assets/forest.json")),
+    ("town", include_str!("../assets/town.json")),
 ];
 
 fn load(name: &str) -> (TiledMap, MapObjects) {
@@ -94,7 +95,7 @@ fn warps_sit_on_walkable_tiles() {
 
 #[test]
 fn trees_stand_on_open_ground() {
-    for (name, count) in [("village", 9), ("cabin", 0), ("forest", 19)] {
+    for (name, count) in [("village", 9), ("cabin", 0), ("forest", 19), ("town", 9)] {
         let (tiled, objects) = load(name);
         assert_eq!(objects.props_of("tree").count(), count, "{name}");
         for tree in objects.props_of("tree") {
@@ -127,7 +128,7 @@ fn npcs_stand_on_open_ground_clear_of_spawns_and_have_something_to_say() {
             }
         }
     }
-    assert_eq!(found, 4, "the Elder, the Merchant, the Hermit and the Forager");
+    assert_eq!(found, 7, "the Elder, the Merchant, the Hermit and the Forager; the Blacksmith, the Trader and the Mayor");
 }
 
 #[test]
@@ -153,7 +154,7 @@ fn pickups_lie_on_open_ground_with_unique_valid_names() {
             }
         }
     }
-    assert_eq!(found, 14, "8 in the village and cabin, 6 in the forest");
+    assert_eq!(found, 16, "8 in the village and cabin, 6 in the forest, 2 in the town");
 }
 
 #[test]
@@ -188,7 +189,7 @@ fn enemies_stand_on_open_ground_away_from_arrivals_with_valid_groups() {
             }
         }
     }
-    assert_eq!(found, 7, "3 in the village, 4 in the forest");
+    assert_eq!(found, 10, "3 in the village, 4 in the forest, 3 in the town");
 }
 
 #[test]
@@ -321,4 +322,29 @@ fn the_forest_is_joined_to_the_village_and_its_shop_and_items_exist() {
             assert!(shops.get(id).is_some(), "'{}' runs unknown shop '{id}'", npc.name);
         }
     }
+}
+
+#[test]
+fn the_town_is_joined_to_the_forest_and_its_shops_quests_and_items_exist() {
+    let (_, forest) = load("forest");
+    let (_, town) = load("town");
+    assert!(forest.warps.iter().any(|w| w.map == "town" && w.spawn == "west_gate"), "the forest needs a way to the town");
+    assert!(town.warps.iter().any(|w| w.map == "forest" && w.spawn == "east_gate"), "the town needs a way back");
+    for kind in ["field", "bed", "barn"] {
+        assert_eq!(town.props_of(kind).count(), 0, "the town has no {kind}");
+    }
+    let items = engine_rpg::parse_items(include_str!("../assets/data/items.json")).expect("items.json is valid");
+    for p in town.props_of("pickup") {
+        let id = p.properties.get_str("item").unwrap();
+        assert!(items.get(id).is_some(), "town pickup '{}' gives unknown item '{id}'", p.name);
+    }
+    let shops = engine_rpg::parse_shops(include_str!("../assets/data/shops.json"), &items).expect("shops.json is valid");
+    let mut sellers = 0;
+    for npc in town.props_of("npc") {
+        if let Some(id) = npc.properties.get_str("shop") {
+            sellers += 1;
+            assert!(shops.get(id).is_some(), "'{}' runs unknown shop '{id}'", npc.name);
+        }
+    }
+    assert_eq!(sellers, 2, "the Blacksmith and the Trader");
 }

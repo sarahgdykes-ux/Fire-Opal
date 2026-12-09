@@ -13,6 +13,7 @@ pub enum Track {
     Village,
     Cabin,
     Forest,
+    Town,
     Battle,
 }
 
@@ -86,7 +87,7 @@ impl Tune {
 }
 
 impl Track {
-    pub const ALL: [Track; 4] = [Track::Village, Track::Cabin, Track::Forest, Track::Battle];
+    pub const ALL: [Track; 5] = [Track::Village, Track::Cabin, Track::Forest, Track::Town, Track::Battle];
 
     /// The name the tune is registered under with the engine.
     pub fn name(self) -> &'static str {
@@ -94,6 +95,7 @@ impl Track {
             Track::Village => "music_village",
             Track::Cabin => "music_cabin",
             Track::Forest => "music_forest",
+            Track::Town => "music_town",
             Track::Battle => "music_battle",
         }
     }
@@ -104,6 +106,7 @@ impl Track {
             "village" => Some(Track::Village),
             "cabin" => Some(Track::Cabin),
             "forest" => Some(Track::Forest),
+            "town" => Some(Track::Town),
             _ => None,
         }
     }
@@ -150,6 +153,20 @@ impl Track {
                 bass_wave: Wave::Triangle,
                 bass_volume: 0.55,
                 drums: false,
+            },
+            // Steady and cheerful, in G major: a market-day march.
+            Track::Town => Tune {
+                bpm: 108.0,
+                melody: notes(
+                    "G5/1 B5/1 D6/2  C6/1 A5/1 F#5/2  G5/1 B5/1 D6/1 G6/1  F#6/2 D6/2 \
+                     E6/1 C6/1 A5/2  B5/1 G5/1 D5/2  C6/1 B5/1 A5/1 F#5/1  G5/3 R/1",
+                ),
+                melody_wave: Wave::Square,
+                melody_volume: 0.3,
+                bass: notes("G3/2 D4/2  G3/2 D4/2  C3/2 G3/2  D3/2 A3/2  G3/2 D4/2  D3/2 A3/2  C3/2 D3/2  G3/4"),
+                bass_wave: Wave::Triangle,
+                bass_volume: 0.6,
+                drums: true,
             },
             // Fast and driving, in E minor, with drums.
             Track::Battle => Tune {
@@ -302,6 +319,7 @@ mod tests {
         assert_eq!(Track::for_map("village"), Some(Track::Village));
         assert_eq!(Track::for_map("cabin"), Some(Track::Cabin));
         assert_eq!(Track::for_map("forest"), Some(Track::Forest));
+        assert_eq!(Track::for_map("town"), Some(Track::Town));
         assert_eq!(Track::for_map("nowhere"), None);
     }
 

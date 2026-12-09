@@ -29,6 +29,32 @@
         { "item": "iron_sword", "price": 240 },
         { "item": "iron_mail", "price": 280 }
       ]
+    },
+    {
+      "id": "smith",
+      "name": "Stonebridge Forge",
+      "hours": { "open": "09:00", "close": "18:00", "closed": ["monday"] },
+      "listings": [
+        { "item": "wooden_sword", "price": 65 },
+        { "item": "iron_sword", "price": 230 },
+        { "item": "leather_vest", "price": 65 },
+        { "item": "iron_mail", "price": 270 },
+        { "item": "sprint_charm", "price": 110 },
+        { "item": "heart_charm", "price": 150 }
+      ]
+    },
+    {
+      "id": "market",
+      "name": "Market Hall",
+      "hours": { "open": "06:00", "close": "14:00", "closed": ["tuesday"] },
+      "listings": [
+        { "item": "turnip_seed", "price": 18, "seasons": ["spring"] },
+        { "item": "tomato_seed", "price": 28, "seasons": ["summer"] },
+        { "item": "pumpkin_seed", "price": 55, "seasons": ["autumn"] },
+        { "item": "potion", "price": 38 },
+        { "item": "apple", "price": 7 },
+        { "item": "treat", "price": 14 }
+      ]
     }
   ]
 }

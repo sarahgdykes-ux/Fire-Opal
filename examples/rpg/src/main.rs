@@ -62,10 +62,11 @@ const PLAYER_BOX: f32 = 20.0; // collision box is a square around the body centr
 const FEET_OFFSET: f32 = PLAYER_BOX / 2.0; // box centre to the ground contact point
 
 /// Every map the game can load, by the name warps refer to.
-const MAPS: [(&str, &str); 3] = [
+const MAPS: [(&str, &str); 4] = [
     ("village", include_str!("../assets/village.json")),
     ("cabin", include_str!("../assets/cabin.json")),
     ("forest", include_str!("../assets/forest.json")),
+    ("town", include_str!("../assets/town.json")),
 ];
 /// How far in front of the player (world units) they can reach to talk.
 const TALK_REACH: f32 = 14.0;
@@ -2468,15 +2469,33 @@ mod tests {
         assert_eq!(game.mover.clip(), "idle_right");
     }
 
+    /// Walks in `dir` a little at a time until the map changes (or gives up).
+    fn walk_until_map_changes(game: &mut RpgGame, dir: Vec2) {
+        let from = game.area.name.clone();
+        for _ in 0..200 {
+            if game.area.name != from {
+                return;
+            }
+            settle(game, dir, 10);
+        }
+    }
+
     #[test]
-    fn the_east_road_leads_into_the_forest_and_back_without_bouncing() {
+    fn the_east_road_leads_through_the_forest_to_the_town_and_back_without_bouncing() {
         let mut game = RpgGame::new();
-        settle(&mut game, Vec2::new(1.0, 0.0), 1200);
+        walk_until_map_changes(&mut game, Vec2::new(1.0, 0.0));
         assert_eq!(game.area.name, "forest", "the road ends at the forest gate");
         assert!(!game.area.foes.is_empty(), "the forest has wild creatures");
         settle(&mut game, Vec2::new(0.0, 0.0), 30);
         assert_eq!(game.area.name, "forest", "arriving does not warp straight back");
-        settle(&mut game, Vec2::new(-1.0, 0.0), 1200);
+        walk_until_map_changes(&mut game, Vec2::new(1.0, 0.0));
+        assert_eq!(game.area.name, "town", "the forest road ends at the town gate");
+        settle(&mut game, Vec2::new(0.0, 0.0), 30);
+        assert_eq!(game.area.name, "town", "arriving does not warp straight back");
+        walk_until_map_changes(&mut game, Vec2::new(-1.0, 0.0));
+        assert_eq!(game.area.name, "forest", "the town's west gate leads back to the forest");
+        settle(&mut game, Vec2::new(0.0, 0.0), 30);
+        walk_until_map_changes(&mut game, Vec2::new(-1.0, 0.0));
         assert_eq!(game.area.name, "village", "the west end of the forest road leads home");
     }
 

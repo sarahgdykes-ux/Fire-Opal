@@ -55,6 +55,30 @@
         { "kind": "bring", "target": "berry", "count": 2 }
       ],
       "reward": { "gold": 30, "xp": 10, "items": [ { "item": "treat", "qty": 2 } ] }
+    },
+    {
+      "id": "smiths_order",
+      "name": "The Smith's Order",
+      "description": "Bring the Blacksmith two slime jellies and a fox fur.",
+      "offer": "I am out of the odd bits that make good hilt grips and padding.\n\nBring me two slime jellies and a fox fur and I will make it worth your while.",
+      "progress": "Two slime jellies and a fox fur. Slimes in the village, foxes in the forest.",
+      "done": "Just what the forge needed!\n\nTake this blade, my own work.",
+      "objectives": [
+        { "kind": "bring", "target": "slime_jelly", "count": 2 },
+        { "kind": "bring", "target": "fox_fur", "count": 1 }
+      ],
+      "reward": { "gold": 90, "xp": 30, "items": [ { "item": "iron_sword" } ] }
+    },
+    {
+      "id": "stonebridge_watch",
+      "name": "Stonebridge Watch",
+      "description": "Drive off three foxes for the Mayor of Stonebridge.",
+      "offer": "Foxes keep raiding the market stalls at night.\n\nDrive off three of them and the town will sleep easier.",
+      "progress": "The foxes are still about. Three of them, if you please.",
+      "done": "The stalls are safe at last, thank you!\n\nThe town is in your debt.",
+      "requires": "forest_patrol",
+      "objectives": [ { "kind": "defeat", "target": "fox", "count": 3 } ],
+      "reward": { "gold": 120, "xp": 40, "items": [ { "item": "heart_charm" } ] }
     }
   ]
 }
