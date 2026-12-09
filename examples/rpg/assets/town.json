@@ -10,7 +10,7 @@
  "tilewidth": 16,
  "tileheight": 16,
  "nextlayerid": 3,
- "nextobjectid": 22,
+ "nextobjectid": 23,
  "tilesets": [
   {
    "firstgid": 1,
@@ -468,6 +468,25 @@
        "name": "spawn",
        "type": "string",
        "value": "door"
+      }
+     ]
+    },
+    {
+     "id": 22,
+     "name": "Anvil",
+     "type": "workbench",
+     "class": "workbench",
+     "x": 112,
+     "y": 128,
+     "width": 32,
+     "height": 16,
+     "rotation": 0,
+     "visible": true,
+     "properties": [
+      {
+       "name": "station",
+       "type": "string",
+       "value": "anvil"
       }
      ]
     }

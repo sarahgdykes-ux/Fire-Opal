@@ -156,7 +156,7 @@ fn pickups_lie_on_open_ground_with_unique_valid_names() {
             }
         }
     }
-    assert_eq!(found, 25, "8 in the village and cabin, 6 in the forest, 2 in the town, 5 in the hollow, 4 below it");
+    assert_eq!(found, 28, "8 in the village and cabin, 6 in the forest, 2 in the town, 7 in the hollow, 5 below it");
 }
 
 #[test]
@@ -431,4 +431,43 @@ fn the_cabin_has_a_storage_chest_with_room_to_stand_clear_of_everything() {
     for warp in &objects.warps {
         assert!(!chest.intersects(warp.rect), "the chest blocks a warp");
     }
+}
+
+#[test]
+fn crafting_stations_stand_on_open_ground_with_room_in_front_and_a_known_station() {
+    let recipes = engine_rpg::parse_recipes(include_str!("../assets/data/recipes.json"), &engine_rpg::parse_items(include_str!("../assets/data/items.json")).unwrap()).expect("recipes.json is valid");
+    let mut found = Vec::new();
+    for (name, _) in MAPS {
+        let (tiled, objects) = load(name);
+        for bench in objects.props_of("workbench") {
+            let station = bench.properties.get_str("station").unwrap_or_else(|| panic!("{name}: '{}' needs a 'station'", bench.name));
+            assert!(recipes.for_station(station).count() > 0, "{name}: '{}' offers no recipes ('{station}')", bench.name);
+            found.push(station.to_string());
+            let r = bench.rect;
+            assert!(r.size().x > 0.0 && r.size().y > 0.0, "a station needs a box");
+            assert!(!overlaps_solid(&tiled, r), "{name}: '{}' is in a wall", bench.name);
+            let front = Rect::from_center(Vec2::new(r.center().x, r.max.y + 16.0), Vec2::new(20.0, 20.0));
+            assert!(!overlaps_solid(&tiled, front), "{name}: nowhere to stand in front of '{}'", bench.name);
+            let margin = r.expand(Vec2::splat(12.0));
+            for npc in objects.props_of("npc") {
+                assert!(!margin.contains(npc.pos), "{name}: '{}' is on '{}'", npc.name, bench.name);
+            }
+            for pickup in objects.props_of("pickup") {
+                assert!(!r.contains(pickup.pos), "{name}: pickup '{}' is under '{}'", pickup.name, bench.name);
+            }
+            for other in ["bed", "chest", "barn", "field"] {
+                for o in objects.props_of(other) {
+                    assert!(!r.intersects(o.rect), "{name}: '{}' overlaps a {other}", bench.name);
+                }
+            }
+            for spawn in &objects.spawns {
+                assert!(!r.intersects(body_rect(spawn.pos)), "{name}: spawn '{}' is inside '{}'", spawn.name, bench.name);
+            }
+            for warp in &objects.warps {
+                assert!(!r.intersects(warp.rect), "{name}: '{}' blocks a warp", bench.name);
+            }
+        }
+    }
+    found.sort();
+    assert_eq!(found, ["anvil", "workbench"], "a workbench in the cabin and an anvil in the town");
 }

@@ -20,6 +20,9 @@
 //! { "skills": [ { "id": "farming", "name": "Farming", "max_level": 10,
 //!                  "perk": { "what": "harvest", "levels": [5, 10] },
 //!                  "xp": { "till": 1, "harvest": 4 } } ] }
+//! { "recipes": [ { "id": "brew_potion", "name": "Brew Potion", "station": "workbench",
+//!                  "inputs": [ { "item": "berry", "qty": 3 } ],
+//!                  "output": { "item": "potion", "qty": 2 } } ] }
 //! { "shops": [ { "id": "general", "name": "General Store",
 //!                "listings": [ { "item": "potion", "price": 40, "seasons": ["spring"] } ],
 //!                "hours": { "open": "08:00", "close": "18:00", "closed": ["sunday"] } } ] }
@@ -38,6 +41,7 @@ use crate::quests::{Kind, QuestDb, QuestDef};
 use crate::skills::{SkillDb, SkillDef};
 use crate::shop::{Hours, Listing, Shop};
 use crate::creature::{SpeciesDb, SpeciesDef};
+use crate::crafting::{Recipe, RecipeDb};
 
 /// A content file could not be read; the message says where and why.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -557,6 +561,29 @@ pub fn parse_shops(text: &str, items: &ItemDb) -> Result<ShopDb> {
     Ok(ShopDb { shops })
 }
 
+/// Recipes: `{ "recipes": [ {id, name, station, inputs: [ {item, qty?} ], output: {item, qty?}} ] }`
+/// (`qty` is 1 when left out). Items are checked against `items`.
+pub fn parse_recipes(text: &str, items: &ItemDb) -> Result<RecipeDb> {
+    let file = "recipes.json";
+    let root = parse_json(file, text)?;
+    let mut recipes = Vec::new();
+    for (i, v) in root_list(file, &root, "recipes")?.iter().enumerate() {
+        let place = format!("{file}, recipe {}", i + 1);
+        let o = Obj::new(v, place.clone(), &["id", "name", "station", "inputs", "output"])?;
+        let id = o.str("id")?;
+        let o = Obj { value: o.value, place: format!("{place} '{id}'") };
+        let mut inputs = Vec::new();
+        for (j, e) in o.array("inputs")?.iter().enumerate() {
+            let eo = Obj::new(e, format!("{}, input {}", o.place, j + 1), &["item", "qty"])?;
+            inputs.push((eo.str("item")?, eo.u32("qty", Some(1))?));
+        }
+        let out = o.value.get("output").ok_or_else(|| ContentError(format!("{}: missing 'output'", o.place)))?;
+        let oo = Obj::new(out, format!("{}, output", o.place), &["item", "qty"])?;
+        recipes.push(Recipe { id, name: o.str("name")?, station: o.str("station")?, inputs, output: oo.str("item")?, qty: oo.u32("qty", Some(1))? });
+    }
+    RecipeDb::new(items, recipes).map_err(|e| ContentError(format!("{file}: {e}")))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -887,5 +914,18 @@ mod tests {
         assert!(bad(r#"{ "slot": "weapon" }"#, "").contains("must add something"));
         assert!(bad(r#"{ "slot": "weapon", "attack": 1, "luck": 2 }"#, "").contains("unknown field 'luck'"));
         assert!(bad(r#"{ "slot": "weapon", "attack": 1 }"#, r#", "max_stack": 5"#).contains("can't stack"));
+    }
+
+    #[test]
+    fn recipes_are_read_and_checked() {
+        let db = parse_recipes(r#"{"recipes":[{"id":"stew","name":"Stew","station":"bench","inputs":[{"item":"apple","qty":2},{"item":"jelly"}],"output":{"item":"seed"}}]}"#, &items()).unwrap();
+        let r = db.get("stew").unwrap();
+        assert_eq!(r.inputs, [("apple".to_string(), 2), ("jelly".to_string(), 1)]);
+        assert_eq!((r.output.as_str(), r.qty), ("seed", 1));
+        let bad = |body: &str| err(parse_recipes(&format!(r#"{{"recipes":[{body}]}}"#), &items()));
+        assert!(bad(r#"{"id":"x","name":"X","station":"b","inputs":[{"item":"ghost"}],"output":{"item":"seed"}}"#).contains("unknown ingredient 'ghost'"));
+        assert!(bad(r#"{"id":"x","name":"X","station":"b","inputs":[{"item":"apple"}]}"#).contains("missing 'output'"));
+        assert!(bad(r#"{"id":"x","name":"X","station":"b","inputs":[{"item":"apple","qtty":1}],"output":{"item":"seed"}}"#).contains("unknown field 'qtty'"));
+        assert!(bad(r#"{"id":"x","name":"X","inputs":[{"item":"apple"}],"output":{"item":"seed"}}"#).contains("missing 'station'"));
     }
 }

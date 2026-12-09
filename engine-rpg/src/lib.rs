@@ -9,6 +9,7 @@
 pub mod calendar;
 pub mod combat;
 pub mod content;
+pub mod crafting;
 pub mod creature;
 pub mod dialogue;
 pub mod direction;
@@ -43,7 +44,8 @@ pub use menu::ListMenu;
 pub use quests::{Kind as ObjectiveKind, Objective, QuestDb, QuestDef, QuestError, QuestLog, QuestStatus, Reward};
 pub use rng::Rng;
 pub use save::{SaveData, SaveError};
-pub use content::{parse_crops, parse_enemies, parse_items, parse_quests, parse_shops, parse_skills, parse_species, ContentError, EnemyData, EnemyDef, ShopDb};
+pub use content::{parse_crops, parse_enemies, parse_items, parse_quests, parse_recipes, parse_shops, parse_skills, parse_species, ContentError, EnemyData, EnemyDef, ShopDb};
+pub use crafting::{CraftError, Recipe, RecipeDb, Shortfall};
 pub use creature::{capture_chance, Creature, Ranch, RanchError, RanchReport, SpeciesDb, SpeciesDef, COMPANION_BOND, MAX_BOND, MAX_PRODUCTS};
 pub use shop::{Hours, Listing, Shop, ShopError, Wallet, MAX_GOLD};
 pub use skills::{xp_to_next, Perk, SkillDb, SkillDef, SkillError, Skills};
