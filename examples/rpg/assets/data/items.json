@@ -21,6 +21,7 @@
     {"id": "leather_vest", "name": "Leather Vest", "description": "Stiff, scuffed and surprisingly warm.", "icon": 18, "value": 30, "equip": {"slot": "armor", "defense": 3}},
     {"id": "iron_mail", "name": "Iron Mail", "description": "Heavy rings of iron. You will feel every step.", "icon": 19, "value": 140, "equip": {"slot": "armor", "defense": 6, "max_hp": 10}},
     {"id": "sprint_charm", "name": "Sprint Charm", "description": "A feather on a cord. You feel lighter.", "icon": 20, "value": 60, "equip": {"slot": "charm", "speed": 3}},
-    {"id": "heart_charm", "name": "Heart Charm", "description": "A warm red stone that beats softly.", "icon": 21, "value": 80, "equip": {"slot": "charm", "max_hp": 20}}
+    {"id": "heart_charm", "name": "Heart Charm", "description": "A warm red stone that beats softly.", "icon": 21, "value": 80, "equip": {"slot": "charm", "max_hp": 20}},
+    {"id": "glow_moss", "name": "Glow Moss", "description": "Soft blue light, even in your pocket.", "icon": 22, "value": 55}
   ]
 }

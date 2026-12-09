@@ -23,7 +23,7 @@ fn put(tex: &mut Texture, icon: u32, x: i32, y: i32, w: i32, h: i32, color: Colo
 
 /// A sheet of 16x16 icons, in the order of the items' `icon` numbers.
 pub fn make_item_sheet() -> SpriteSheet {
-    let mut tex = Texture::new(ICON * 22, ICON);
+    let mut tex = Texture::new(ICON * 23, ICON);
 
     // 0: apple
     let red = Color::new(0.85, 0.15, 0.15, 1.0);
@@ -175,6 +175,14 @@ pub fn make_item_sheet() -> SpriteSheet {
     put(&mut tex, 21, 6, 11, 4, 2, red_stone);
     put(&mut tex, 21, 7, 13, 2, 1, red_stone);
     put(&mut tex, 21, 4, 6, 2, 2, Color::new(1.0, 0.6, 0.65, 1.0)); // shine
+    // 22: glow moss (a soft blue-green clump)
+    let moss = Color::new(0.2, 0.75, 0.7, 1.0);
+    put(&mut tex, 22, 3, 8, 10, 5, moss);
+    put(&mut tex, 22, 5, 6, 6, 3, moss);
+    put(&mut tex, 22, 6, 4, 3, 3, moss);
+    put(&mut tex, 22, 4, 12, 8, 2, Color::new(0.1, 0.45, 0.45, 1.0)); // shade
+    put(&mut tex, 22, 6, 7, 2, 2, Color::new(0.8, 1.0, 0.95, 1.0)); // glow
+    put(&mut tex, 22, 10, 9, 1, 1, Color::new(0.8, 1.0, 0.95, 1.0));
 
     SpriteSheet::new(tex, ICON, ICON)
 }
