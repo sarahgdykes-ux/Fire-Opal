@@ -8,7 +8,13 @@ pub const RANCH_CAPACITY: usize = 4;
 
 /// The species, read from `assets/data/species.json`.
 pub fn species_db(items: &ItemDb) -> SpeciesDb {
-    engine_rpg::parse_species(include_str!("../assets/data/species.json"), items).unwrap_or_else(|e| panic!("{e}"))
+    try_species_db(items).unwrap_or_else(|e| panic!("{e}"))
+}
+
+/// Like [`species_db`], but says what is wrong instead of stopping the game.
+pub fn try_species_db(items: &ItemDb) -> Result<SpeciesDb, String> {
+    let text = crate::source::text("data/species.json", include_str!("../assets/data/species.json"))?;
+    engine_rpg::parse_species(&text, items).map_err(|e| e.to_string())
 }
 
 #[cfg(test)]

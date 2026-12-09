@@ -6,7 +6,13 @@ use engine_rpg::ItemDb;
 
 /// The items, read from `assets/data/items.json` (the pictures are `icon` numbers into [`make_item_sheet`]).
 pub fn item_db() -> ItemDb {
-    engine_rpg::parse_items(include_str!("../assets/data/items.json")).unwrap_or_else(|e| panic!("{e}"))
+    try_item_db().unwrap_or_else(|e| panic!("{e}"))
+}
+
+/// Like [`item_db`], but says what is wrong instead of stopping the game.
+pub fn try_item_db() -> Result<ItemDb, String> {
+    let text = crate::source::text("data/items.json", include_str!("../assets/data/items.json"))?;
+    engine_rpg::parse_items(&text).map_err(|e| e.to_string())
 }
 
 const ICON: u32 = 16;

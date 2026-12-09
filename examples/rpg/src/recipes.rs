@@ -11,12 +11,21 @@ pub fn station_title(station: &str) -> Option<&'static str> {
 }
 
 /// The recipes, read from `assets/data/recipes.json`. A recipe for a station the game doesn't have is a mistake.
+#[cfg(test)]
 pub fn recipe_db(items: &ItemDb) -> RecipeDb {
-    let db = engine_rpg::parse_recipes(include_str!("../assets/data/recipes.json"), items).unwrap_or_else(|e| panic!("{e}"));
+    try_recipe_db(items).unwrap_or_else(|e| panic!("{e}"))
+}
+
+/// Like [`recipe_db`], but says what is wrong instead of stopping the game.
+pub fn try_recipe_db(items: &ItemDb) -> Result<RecipeDb, String> {
+    let text = crate::source::text("data/recipes.json", include_str!("../assets/data/recipes.json"))?;
+    let db = engine_rpg::parse_recipes(&text, items).map_err(|e| e.to_string())?;
     for r in db.iter() {
-        assert!(station_title(&r.station).is_some(), "recipes.json: recipe '{}' uses unknown station '{}'", r.id, r.station);
+        if station_title(&r.station).is_none() {
+            return Err(format!("recipes.json: recipe '{}' uses unknown station '{}'", r.id, r.station));
+        }
     }
-    db
+    Ok(db)
 }
 
 #[cfg(test)]

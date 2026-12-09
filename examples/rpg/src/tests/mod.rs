@@ -5,6 +5,7 @@ use engine_rpg::{calendar::DAY_MINUTES, Season};
 use progression::{FARMING, FORAGING};
 
 mod bag_and_saving_tests;
+mod hot_reload_tests;
 mod battles_tests;
 mod controls_tests;
 mod equipment_tests;
@@ -22,6 +23,8 @@ mod world_tests;
 
 #[allow(unused_imports)]
 use bag_and_saving_tests::*;
+#[allow(unused_imports)]
+use hot_reload_tests::*;
 #[allow(unused_imports)]
 use battles_tests::*;
 #[allow(unused_imports)]

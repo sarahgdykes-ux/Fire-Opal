@@ -32,10 +32,17 @@ pub fn validate(db: &QuestDb, items: &ItemDb, species: &SpeciesDb) -> Result<(),
 }
 
 /// The quests, read from `assets/data/quests.json`.
+#[cfg(test)]
 pub fn quest_db(items: &ItemDb, species: &SpeciesDb) -> QuestDb {
-    let db = engine_rpg::parse_quests(include_str!("../assets/data/quests.json")).unwrap_or_else(|e| panic!("{e}"));
-    validate(&db, items, species).unwrap_or_else(|e| panic!("{e}"));
-    db
+    try_quest_db(items, species).unwrap_or_else(|e| panic!("{e}"))
+}
+
+/// Like [`quest_db`], but says what is wrong instead of stopping the game.
+pub fn try_quest_db(items: &ItemDb, species: &SpeciesDb) -> Result<QuestDb, String> {
+    let text = crate::source::text("data/quests.json", include_str!("../assets/data/quests.json"))?;
+    let db = engine_rpg::parse_quests(&text).map_err(|e| e.to_string())?;
+    validate(&db, items, species)?;
+    Ok(db)
 }
 
 /// One line describing an objective and how far along it is, e.g.

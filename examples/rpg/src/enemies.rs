@@ -4,7 +4,7 @@
 //! species of the same id in `species.json`; enemies without a species
 //! can't be tamed.
 
-use std::sync::OnceLock;
+use std::sync::RwLock;
 
 use engine::Texture;
 use engine_core::{Color, Rect, Vec2};
@@ -38,31 +38,62 @@ struct Registry {
     palette: Vec<(char, Color)>,
 }
 
-/// Reads the enemy data once. A broken data file stops the game with a message saying where.
+/// Reads the enemy data (once, then again whenever [`replace`] is called).
+/// A broken data file stops the game at startup with a message saying where.
 fn registry() -> &'static Registry {
-    static REGISTRY: OnceLock<Registry> = OnceLock::new();
-    REGISTRY.get_or_init(|| {
-        let data = engine_rpg::parse_enemies(include_str!("../assets/data/enemies.json")).unwrap_or_else(|e| panic!("{e}"));
-        let species = crate::creatures::species_db(&crate::items::item_db());
-        let leak = |s: &str| -> &'static str { Box::leak(s.to_string().into_boxed_str()) };
-        let kinds = data
-            .enemies
-            .iter()
-            .map(|e| EnemyKind {
-                id: leak(&e.id),
-                name: leak(&e.name),
-                max_hp: e.max_hp,
-                attack: e.attack,
-                defense: e.defense,
-                speed: e.speed,
-                xp: e.xp,
-                tameness: species.get(&e.id).map_or(0.0, |s| s.tameness),
-                art: e.art.iter().map(|row| leak(row)).collect(),
-            })
-            .collect();
-        let palette = data.palette.iter().map(|&(c, [r, g, b])| (c, Color::new(r as f32 / 255.0, g as f32 / 255.0, b as f32 / 255.0, 1.0))).collect();
-        Registry { kinds, palette }
-    })
+    if let Some(current) = *REGISTRY.read().unwrap_or_else(|e| e.into_inner()) {
+        return current;
+    }
+    let loaded: &'static Registry = Box::leak(Box::new(try_registry().unwrap_or_else(|e| panic!("{e}"))));
+    let mut slot = REGISTRY.write().unwrap_or_else(|e| e.into_inner());
+    // Someone may have filled it in the meantime; keep theirs.
+    *slot.get_or_insert(loaded)
+}
+
+/// The kinds currently in use. Old ones stay valid after a reload (they are
+/// never freed), so anything still holding one keeps working.
+static REGISTRY: RwLock<Option<&'static Registry>> = RwLock::new(None);
+
+fn try_registry() -> Result<Registry, String> {
+    let text = crate::source::text("data/enemies.json", include_str!("../assets/data/enemies.json"))?;
+    let data = engine_rpg::parse_enemies(&text).map_err(|e| e.to_string())?;
+    let items = crate::items::try_item_db()?;
+    let species = crate::creatures::try_species_db(&items)?;
+    let leak = |s: &str| -> &'static str { Box::leak(s.to_string().into_boxed_str()) };
+    let kinds = data
+        .enemies
+        .iter()
+        .map(|e| EnemyKind {
+            id: leak(&e.id),
+            name: leak(&e.name),
+            max_hp: e.max_hp,
+            attack: e.attack,
+            defense: e.defense,
+            speed: e.speed,
+            xp: e.xp,
+            tameness: species.get(&e.id).map_or(0.0, |s| s.tameness),
+            art: e.art.iter().map(|row| leak(row)).collect(),
+        })
+        .collect();
+    let palette = data.palette.iter().map(|&(c, [r, g, b])| (c, Color::new(r as f32 / 255.0, g as f32 / 255.0, b as f32 / 255.0, 1.0))).collect();
+    Ok(Registry { kinds, palette })
+}
+
+/// What [`replace`] swapped out, for [`restore`].
+pub struct Previous(&'static Registry);
+
+/// Reads `enemies.json` again and uses it from now on. Fails, changing
+/// nothing, if the file is broken.
+pub fn replace() -> Result<Previous, String> {
+    let new: &'static Registry = Box::leak(Box::new(try_registry()?));
+    let old = registry();
+    *REGISTRY.write().unwrap_or_else(|e| e.into_inner()) = Some(new);
+    Ok(Previous(old))
+}
+
+/// Puts back what [`replace`] swapped out.
+pub fn restore(previous: Previous) {
+    *REGISTRY.write().unwrap_or_else(|e| e.into_inner()) = Some(previous.0);
 }
 
 /// Every kind of enemy, in the order of the data file.

@@ -95,6 +95,7 @@ impl Game for RpgGame {
         if mute_key && !capturing {
             self.toggle_mute();
         }
+        self.poll_assets(dt);
         self.tick_time(dt);
         let free = self.time_flows();
         self.prompt_npc = if free { self.npc_in_front() } else { None };

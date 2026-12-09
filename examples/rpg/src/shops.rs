@@ -3,13 +3,16 @@
 
 use engine_rpg::{ItemDb, Shop, ShopDb};
 
-fn shop_db(db: &ItemDb) -> ShopDb {
-    engine_rpg::parse_shops(include_str!("../assets/data/shops.json"), db).unwrap_or_else(|e| panic!("{e}"))
+pub fn try_shop_db(db: &ItemDb) -> Result<ShopDb, String> {
+    let text = crate::source::text("data/shops.json", include_str!("../assets/data/shops.json"))?;
+    engine_rpg::parse_shops(&text, db).map_err(|e| e.to_string())
 }
 
-/// Looks a shop up by the id used in the map's `shop` property.
+/// Looks a shop up by the id used in the map's `shop` property. A shop file
+/// that has been edited into something broken (see `hot_reload.rs`, which
+/// reports it) means no shop opens, rather than a crash.
 pub fn shop(db: &ItemDb, id: &str) -> Option<Shop> {
-    shop_db(db).get(id).cloned()
+    try_shop_db(db).ok()?.get(id).cloned()
 }
 
 /// The general store (seeds for the season plus a few supplies).

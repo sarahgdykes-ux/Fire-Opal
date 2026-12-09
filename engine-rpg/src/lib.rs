@@ -30,6 +30,7 @@ pub mod skills;
 pub mod text;
 pub mod title;
 pub mod volume;
+pub mod watch;
 pub mod weather;
 pub mod ysort;
 
@@ -57,5 +58,6 @@ pub use objects::{MapObjects, ObjectError, Prop, Spawn, Warp};
 pub use text::{char_count, reveal, wrap_text};
 pub use title::{SlotInfo, SlotState, TitleAction, TitleKeys, TitleMode, TitleScreen};
 pub use volume::Volume;
+pub use watch::FileWatcher;
 pub use weather::Weather;
 pub use ysort::y_sort;

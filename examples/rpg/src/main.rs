@@ -22,7 +22,7 @@ use engine_graphics::{font::measure_text, Renderer};
 use engine_input::KeyCode;
 use engine_rpg::{
     find_interaction, wrap_text, y_sort, Calendar, Conversation, CropDb, Direction, Farm, Hero,
-    Control, Controls, EquipSlot, Equipment, Inventory, ItemDb, ListMenu, MapObjects, Node, ObjectiveKind, QuestDb, QuestLog, Rng, SaveData, SaveError, Script, SkillDb,
+    Control, Controls, EquipSlot, FileWatcher, Equipment, Inventory, ItemDb, ListMenu, MapObjects, Node, ObjectiveKind, QuestDb, QuestLog, Rng, SaveData, SaveError, Script, SkillDb,
     Ranch, Skills, SlotState, SpeciesDb, TitleAction, TitleKeys, TitleMode, TitleScreen, TopDownMover, Volume, Wallet, Weather,
 };
 use engine_tiled::{Properties, TiledMap};
@@ -52,6 +52,8 @@ mod recipes;
 mod saving;
 mod screens;
 mod sfx;
+mod source;
+mod hot_reload;
 mod shop_screen;
 mod shops;
 mod sound;
@@ -111,6 +113,9 @@ fn window_config() -> engine::Config {
 }
 
 fn main() {
+    if let Some(root) = source::root() {
+        eprintln!("fire-opal: reading maps and data from {} (they reload when the files change)", root.display());
+    }
     let mut game = RpgGame::new();
     game.load_settings();
     game.show_title();
