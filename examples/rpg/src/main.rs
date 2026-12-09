@@ -21,7 +21,7 @@ use engine_input::KeyCode;
 use engine_rpg::{
     find_interaction, wrap_text, y_sort, Calendar, Conversation, CropDb, Direction, Farm, Hero,
     EquipSlot, Equipment, Inventory, ItemDb, ListMenu, MapObjects, Node, ObjectiveKind, QuestDb, QuestLog, Rng, SaveData, SaveError, Script, SkillDb,
-    Ranch, Skills, SlotState, SpeciesDb, TitleAction, TitleKeys, TitleMode, TitleScreen, TopDownMover, Volume, Wallet,
+    Ranch, Skills, SlotState, SpeciesDb, TitleAction, TitleKeys, TitleMode, TitleScreen, TopDownMover, Volume, Wallet, Weather,
 };
 use engine_tiled::{Properties, TiledMap};
 
@@ -35,6 +35,7 @@ mod progression;
 mod quests;
 mod chest_screen;
 mod craft_screen;
+mod weather_fx;
 mod recipes;
 mod ranch_screen;
 mod shop_screen;
@@ -965,6 +966,7 @@ struct RpgGame {
     prompt_chest: bool,
     craft_screen: Option<CraftScreen>,
     prompt_station: bool,
+    weather_time: f32, // seconds, for animating rain and snow
     trail: VecDeque<Vec2>, // where the hero has been, for the companion to follow
     follower: Vec2,        // the companion's body centre in the world
     talk_shop: Option<String>, // the shop to open once the current conversation ends
@@ -1039,6 +1041,7 @@ impl RpgGame {
             prompt_chest: false,
             craft_screen: None,
             prompt_station: false,
+            weather_time: 0.0,
             trail: VecDeque::new(),
             follower: pos,
             talk_shop: None,
@@ -1503,7 +1506,19 @@ impl RpgGame {
     }
 
     /// Lets `dt` seconds of real time pass. Reaching bedtime makes the hero pass out.
+    /// Today's weather (worked out from the date, so it needs no saving).
+    fn weather(&self) -> Weather {
+        Weather::for_day(self.calendar.day(), self.calendar.season())
+    }
+
+    /// Tomorrow's weather, as a forecast.
+    fn forecast(&self) -> Weather {
+        let tomorrow = self.calendar.day() + 1;
+        Weather::for_day(tomorrow, Calendar::at(tomorrow, 0).season())
+    }
+
     fn tick_time(&mut self, dt: f32) {
+        self.weather_time += dt;
         if self.time_flows() && self.calendar.tick(dt) {
             self.pass_out();
         }
@@ -1516,7 +1531,13 @@ impl RpgGame {
         self.defeated.clear();
         let season = self.calendar.season();
         let report = self.farm.new_day(&self.crops, season);
+        let weather = self.weather();
+        let watered = if weather.waters_crops() { self.farm.water_all() } else { 0 };
         let mut line = self.calendar.date_text();
+        line.push_str(&format!("  Today: {}.", weather.name().to_lowercase()));
+        if watered > 0 {
+            line.push_str(" The rain waters your crops.");
+        }
         if self.calendar.day_of_season() == 1 {
             line = format!("A new season begins: {season}! {line}");
         }
@@ -1647,6 +1668,9 @@ impl RpgGame {
         match self.tool {
             Tool::Hoe => {
                 self.farm.till(&map, tile).map_err(|e| e.0)?;
+                if self.weather().waters_crops() {
+                    let _ = self.farm.water(&map, tile); // rain falls on new soil too
+                }
                 let xp = progression::xp(&self.skill_db, progression::FARMING, "till");
                 Ok(self.with_xp("Tilled the soil.".to_string(), progression::FARMING, xp))
             }
@@ -2497,6 +2521,9 @@ impl Game for RpgGame {
                 let (w, h) = (renderer.width() as f32, renderer.height() as f32);
                 renderer.fill_rect(Rect::from_min_size(Vec2::ZERO, Vec2::new(w, h)), Color::new(0.02, 0.03, 0.2, tint));
             }
+            if !INDOOR_MAPS.contains(&self.area.name.as_str()) {
+                weather_fx::draw(renderer, self.weather(), self.weather_time);
+            }
             if self.prompt_bed {
                 if let Some(bed) = self.area.beds.first() {
                     let screen = camera.world_to_screen(Vec2::new(bed.center().x, bed.min.y - 8.0));
@@ -2562,7 +2589,7 @@ impl Game for RpgGame {
                 self.inventory.capacity()
             );
             renderer.draw_text(10, 34, &hud, Color::new(1.0, 0.85, 0.3, 1.0), 1);
-            let when = format!("{}  {}", self.calendar.date_text(), self.calendar.clock_text());
+            let when = format!("{}  {}   {} (tomorrow: {})", self.calendar.date_text(), self.calendar.clock_text(), self.weather().name(), self.forecast().name());
             renderer.draw_text(10, 48, &when, Color::new(0.8, 0.9, 1.0, 1.0), 1);
             let held = match (self.tool, self.seed_in_hand()) {
                 (Tool::Seeds, Some((name, _, count))) => format!("Tool: Seeds - {name} x{count}"),
@@ -3467,6 +3494,43 @@ mod tests {
         assert_eq!(game.inventory.count("leather_vest"), 1);
     }
 
+    /// The first day (after Spring 1) that has `wanted` weather, as a day number.
+    fn day_with(wanted: Weather) -> u32 {
+        (1..400).find(|&d| Weather::for_day(d, Calendar::at(d, 0).season()) == wanted).expect("such a day exists")
+    }
+
+    #[test]
+    fn a_rainy_morning_waters_the_crops_and_a_sunny_one_does_not() {
+        let rainy = day_with(Weather::Rainy);
+        let mut game = RpgGame::new();
+        game.farm.till("village", PLOT).unwrap();
+        game.calendar = Calendar::at(rainy - 1, 0);
+        let line = game.begin_day();
+        assert_eq!(game.weather(), Weather::Rainy);
+        assert!(game.farm.plot("village", PLOT).unwrap().watered, "the rain watered the soil");
+        assert!(line.contains("Today: rain") && line.contains("waters your crops"), "{line}");
+
+        let sunny = day_with(Weather::Sunny);
+        let mut game = RpgGame::new();
+        game.farm.till("village", PLOT).unwrap();
+        game.calendar = Calendar::at(sunny - 1, 0);
+        let line = game.begin_day();
+        assert_eq!(game.weather(), Weather::Sunny);
+        assert!(!game.farm.plot("village", PLOT).unwrap().watered);
+        assert!(line.contains("Today: sunny") && !line.contains("waters"), "{line}");
+    }
+
+    #[test]
+    fn soil_tilled_in_the_rain_is_wet_at_once_and_the_forecast_looks_ahead() {
+        let mut game = RpgGame::new();
+        game.calendar = Calendar::at(day_with(Weather::Rainy), 60);
+        aim_at(&mut game, PLOT);
+        assert_eq!(game.use_tool().unwrap(), "Tilled the soil.");
+        assert!(game.farm.plot("village", PLOT).unwrap().watered);
+        game.calendar = Calendar::at(day_with(Weather::Snowy) - 1, 0);
+        assert_eq!(game.forecast(), Weather::Snowy);
+    }
+
     #[test]
     fn hero_and_defeated_enemies_survive_a_save() {
         let mut game = game_with_save_file("combat");
@@ -3550,7 +3614,7 @@ mod tests {
     /// Waters the plot and lets a night pass, `days` times.
     fn grow(game: &mut RpgGame, days: u32) {
         for _ in 0..days {
-            game.farm.water("village", PLOT).unwrap();
+            let _ = game.farm.water("village", PLOT); // rain may have done it already
             game.begin_day();
         }
     }
