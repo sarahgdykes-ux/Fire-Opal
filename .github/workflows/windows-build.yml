@@ -22,10 +22,10 @@ jobs:
       - uses: Swatinem/rust-cache@v2
 
       - name: Test the game logic
-        run: cargo test --release --locked -p engine-rpg -p rpg
+        run: cargo test --release -p engine-rpg -p rpg
 
       - name: Build
-        run: cargo build --release --locked -p rpg
+        run: cargo build --release -p rpg
 
       - name: Package
         shell: pwsh
