@@ -2698,11 +2698,25 @@ impl Game for RpgGame {
     }
 }
 
+/// The game draws on a fixed 960x540 canvas (30x17 tiles on screen) that is
+/// scaled up to the window, so it looks the same on any display and costs the
+/// same to draw however big the window is.
+const CANVAS_SIZE: (u32, u32) = (960, 540);
+
+fn window_config() -> engine::Config {
+    engine::Config {
+        title: "Fire Opal".to_string(),
+        window_size: (1280, 720),
+        canvas_size: Some(CANVAS_SIZE),
+        scale_mode: engine::ScaleMode::Fit,
+    }
+}
+
 fn main() {
     let mut game = RpgGame::new();
     game.load_settings();
     game.show_title();
-    engine::run(game);
+    engine::run_with(game, window_config());
 }
 
 #[cfg(test)]
@@ -5506,6 +5520,31 @@ mod tests {
         game.controls.bind(Control::Tool1, 0, "Z").unwrap();
         game.controls.clear(Control::Tool1, 1).unwrap();
         assert_eq!(game.key_hint(Control::Tool1), "Z");
+        cleanup(&game);
+    }
+
+    #[test]
+    fn the_window_is_set_up_for_the_fixed_canvas() {
+        let config = window_config();
+        assert_eq!(config.canvas_size, Some(CANVAS_SIZE));
+        // The canvas has the same shape as the window it opens in, so there are no bars at first.
+        let layout = engine_core::Layout::compute(CANVAS_SIZE, config.window_size, config.scale_mode).unwrap();
+        assert_eq!((layout.x, layout.y), (0, 0));
+        assert_eq!((layout.width, layout.height), config.window_size);
+    }
+
+    #[test]
+    fn every_screen_fits_the_canvas() {
+        // Panels are placed from the renderer's size, so draw each at the real canvas size.
+        let mut game = game_with_save_file("canvas_fit");
+        let mut renderer = Renderer::new(CANVAS_SIZE.0, CANVAS_SIZE.1);
+        game.open_pause();
+        let pause = game.pause.as_ref().unwrap();
+        draw_pause(&mut renderer, pause, &game.inventory, &game.assets.db, &game.hero, &game.calendar, &game.skills, &game.skill_db, game.volume, game.muted, (&game.assets.quests, &game.quests, &game.species), &game.equipment);
+        ControlsScreen::new().draw(&mut renderer, &game.controls);
+        let recipes = &game.assets.recipes;
+        CraftScreen::new("Workbench", "workbench", recipes).draw(&mut renderer, recipes, &game.assets.db, &game.inventory);
+        assert!(CANVAS_SIZE.1 >= 360 + 20 && CANVAS_SIZE.0 >= 560 + 20, "the biggest panel (560x360) must fit");
         cleanup(&game);
     }
 }

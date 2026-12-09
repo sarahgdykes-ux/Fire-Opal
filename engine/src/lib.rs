@@ -8,7 +8,7 @@ use winit::{
     window::{Window, WindowId},
 };
 
-use engine_core::Time;
+use engine_core::{scale_blit, Layout, ScaleMode, Time};
 use engine_graphics::{Renderer, Camera};
 use engine_input::{Keyboard, Mouse, InputMap, KeyCode, MouseButton};
 use engine_audio::AudioManager;
@@ -16,6 +16,7 @@ use engine_ui::UIManager;
 
 // Re-export commonly used types
 pub use engine_audio::{Sound, SoundHandle, SoundSettings};
+pub use engine_core::ScaleMode;
 pub use engine_input::InputAction;
 pub use engine_ui::{Button, Label, Panel, UIElementId, UIElementKind};
 pub use engine_graphics::{
@@ -36,6 +37,14 @@ pub struct Engine {
     ui: UIManager,
     time: Time,
     is_running: bool,
+    /// The size of the fixed canvas the game draws on, if it asked for one.
+    /// `None` draws straight at the window's size.
+    canvas: Option<(u32, u32)>,
+    scale_mode: ScaleMode,
+    /// The window's size in pixels.
+    window_size: (u32, u32),
+    /// The canvas as `u32` pixels, kept between frames to avoid reallocating.
+    canvas_pixels: Vec<u32>,
 }
 
 impl Engine {
@@ -52,6 +61,10 @@ impl Engine {
             ui: UIManager::new(),
             time: Time::new(1.0 / 60.0),
             is_running: true,
+            canvas: None,
+            scale_mode: ScaleMode::Fit,
+            window_size: (window_width, window_height),
+            canvas_pixels: Vec::new(),
         }
     }
 
@@ -93,7 +106,22 @@ impl Engine {
         self.camera.screen_to_world(self.mouse.position())
     }
 
+    /// The size of the fixed canvas the game draws on, or `None` when it
+    /// draws at the window's size.
+    pub fn canvas_size(&self) -> Option<(u32, u32)> {
+        self.canvas
+    }
+
+    /// How a fixed canvas is scaled up to the window (ignored without one).
+    pub fn set_scale_mode(&mut self, mode: ScaleMode) {
+        self.scale_mode = mode;
+    }
+
     pub fn present(&mut self) {
+        if self.canvas.is_some() {
+            self.present_canvas();
+            return;
+        }
         let (Some(surface), Some(renderer)) = (self.surface.as_mut(), self.renderer.as_ref()) else {
             return;
         };
@@ -111,6 +139,33 @@ impl Engine {
         match surface.buffer_mut() {
             Ok(mut buffer) => {
                 fb.blit_to_u32(&mut buffer, fb.width, fb.height);
+                if let Err(e) = buffer.present() {
+                    eprintln!("fire-opal: failed to present frame: {e}");
+                }
+            }
+            Err(e) => eprintln!("fire-opal: failed to get surface buffer: {e}"),
+        }
+    }
+
+    /// Shows the fixed-size canvas in the window, scaled up and centred.
+    fn present_canvas(&mut self) {
+        let (Some(surface), Some(renderer), Some(canvas)) = (self.surface.as_mut(), self.renderer.as_ref(), self.canvas) else {
+            return;
+        };
+        let window = self.window_size;
+        let (Some(layout), Some(w), Some(h)) = (Layout::compute(canvas, window, self.scale_mode), NonZeroU32::new(window.0), NonZeroU32::new(window.1)) else {
+            return; // minimized / zero-sized window: nothing to draw
+        };
+        if let Err(e) = surface.resize(w, h) {
+            eprintln!("fire-opal: failed to resize surface: {e}");
+            return;
+        }
+        let fb = renderer.framebuffer();
+        self.canvas_pixels.resize((canvas.0 * canvas.1) as usize, 0);
+        fb.blit_to_u32(&mut self.canvas_pixels, canvas.0, canvas.1);
+        match surface.buffer_mut() {
+            Ok(mut buffer) => {
+                scale_blit(&self.canvas_pixels, canvas, &mut buffer, window, &layout);
                 if let Err(e) = buffer.present() {
                     eprintln!("fire-opal: failed to present frame: {e}");
                 }
@@ -234,13 +289,18 @@ impl Engine {
                 self.is_running = false;
             }
             WindowEvent::Resized(physical_size) => {
-                if let Some(renderer) = &mut self.renderer {
-                    renderer.resize(physical_size.width, physical_size.height);
+                self.window_size = (physical_size.width, physical_size.height);
+                // With a fixed canvas the game keeps drawing at the same size;
+                // only the scaling to the window changes.
+                if self.canvas.is_none() {
+                    if let Some(renderer) = &mut self.renderer {
+                        renderer.resize(physical_size.width, physical_size.height);
+                    }
+                    self.camera.set_viewport_size(engine_core::Vec2::new(
+                        physical_size.width as f32,
+                        physical_size.height as f32,
+                    ));
                 }
-                self.camera.set_viewport_size(engine_core::Vec2::new(
-                    physical_size.width as f32,
-                    physical_size.height as f32,
-                ));
             }
             WindowEvent::KeyboardInput { event, .. } => {
                 if let Some(key) = self.map_winit_key(event.physical_key) {
@@ -260,10 +320,14 @@ impl Engine {
                 }
             }
             WindowEvent::CursorMoved { position, .. } => {
-                self.mouse.set_position(engine_core::Vec2::new(
-                    position.x as f32,
-                    position.y as f32,
-                ));
+                let mut pos = engine_core::Vec2::new(position.x as f32, position.y as f32);
+                // With a fixed canvas, report positions on the canvas, not the window.
+                if let Some(canvas) = self.canvas {
+                    if let Some(layout) = Layout::compute(canvas, self.window_size, self.scale_mode) {
+                        pos = layout.window_to_canvas(canvas, pos);
+                    }
+                }
+                self.mouse.set_position(pos);
             }
             WindowEvent::MouseWheel { delta, .. } => {
                 let scroll = match delta {
@@ -349,23 +413,50 @@ pub trait Game {
     fn render(&mut self, engine: &mut Engine);
 }
 
+/// How the window opens.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Config {
+    /// The window title (the frame rate is added after it).
+    pub title: String,
+    /// The window's starting size in pixels.
+    pub window_size: (u32, u32),
+    /// Draw on a fixed canvas of this size instead of at the window's size.
+    /// The canvas is scaled up to fill the window (see `scale_mode`), so the
+    /// game looks the same on any screen and drawing costs the same however
+    /// big the window is.
+    pub canvas_size: Option<(u32, u32)>,
+    pub scale_mode: ScaleMode,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self { title: "Fire Opal Engine".to_string(), window_size: (800, 600), canvas_size: None, scale_mode: ScaleMode::Fit }
+    }
+}
+
 pub fn run<T: Game + 'static>(game: T) {
+    run_with(game, Config::default());
+}
+
+/// Runs `game` in a window set up by `config`.
+pub fn run_with<T: Game + 'static>(game: T, config: Config) {
     let event_loop = EventLoop::new().unwrap();
-    let mut app = EngineApp::new(game);
+    let mut app = EngineApp::new(game, config);
     event_loop.run_app(&mut app).unwrap();
 }
 
 struct EngineApp<T: Game> {
     game: T,
     engine: Engine,
+    config: Config,
 }
 
 impl<T: Game> EngineApp<T> {
-    fn new(game: T) -> Self {
-        Self {
-            game,
-            engine: Engine::new(800, 600),
-        }
+    fn new(game: T, config: Config) -> Self {
+        let mut engine = Engine::new(config.window_size.0, config.window_size.1);
+        engine.canvas = config.canvas_size.filter(|(w, h)| *w > 0 && *h > 0);
+        engine.scale_mode = config.scale_mode;
+        Self { game, engine, config }
     }
 }
 
@@ -377,8 +468,8 @@ impl<T: Game> ApplicationHandler for EngineApp<T> {
         }
 
         let window_attributes = Window::default_attributes()
-            .with_title("Fire Opal Engine")
-            .with_inner_size(winit::dpi::PhysicalSize::new(800, 600));
+            .with_title(self.config.title.as_str())
+            .with_inner_size(winit::dpi::PhysicalSize::new(self.config.window_size.0, self.config.window_size.1));
 
         let window = Arc::new(event_loop.create_window(window_attributes).unwrap());
         let size = window.inner_size();
@@ -388,11 +479,11 @@ impl<T: Game> ApplicationHandler for EngineApp<T> {
         let surface = softbuffer::Surface::new(&context, window.clone())
             .expect("failed to create softbuffer surface");
 
-        self.engine.renderer = Some(Renderer::new(size.width, size.height));
-        self.engine.camera.set_viewport_size(engine_core::Vec2::new(
-            size.width as f32,
-            size.height as f32,
-        ));
+        self.engine.window_size = (size.width, size.height);
+        // A fixed canvas keeps its own size; otherwise draw at the window's.
+        let (draw_w, draw_h) = self.engine.canvas.unwrap_or((size.width, size.height));
+        self.engine.renderer = Some(Renderer::new(draw_w, draw_h));
+        self.engine.camera.set_viewport_size(engine_core::Vec2::new(draw_w as f32, draw_h as f32));
         self.engine.surface = Some(surface);
         self.engine.window = Some(window);
     }
@@ -424,7 +515,7 @@ impl<T: Game> ApplicationHandler for EngineApp<T> {
 
         // Update window title
         if let Some(window) = &self.engine.window {
-            window.set_title(&format!("Fire Opal Engine - FPS: {:.0}", self.engine.fps()));
+            window.set_title(&format!("{} - FPS: {:.0}", self.config.title, self.engine.fps()));
             window.request_redraw();
         }
     }
