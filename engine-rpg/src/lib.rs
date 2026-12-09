@@ -9,6 +9,7 @@
 pub mod calendar;
 pub mod combat;
 pub mod content;
+pub mod controls;
 pub mod crafting;
 pub mod creature;
 pub mod dialogue;
@@ -32,6 +33,7 @@ pub mod volume;
 pub mod weather;
 pub mod ysort;
 
+pub use controls::{key_name, Bound, Control, ControlError, Controls, KEY_NAMES};
 pub use calendar::{clock_label, Calendar, Season, Weekday};
 pub use combat::{roll_damage, Ability, AbilityKind, Action, Battle, CombatError, Event, EventKind, Fighter, Outcome, Stats};
 pub use dialogue::{Choice, Conversation, DialogueError, Node, Script};
