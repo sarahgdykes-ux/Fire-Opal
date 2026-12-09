@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use engine::{
-    AnimationPlayMode, Animator, Engine, Game, InputAction, Sound, SoundHandle, SoundSettings, Sprite, SpriteSheet, Texture,
+    AnimationPlayMode, Animator, Engine, Game, Sound, SoundHandle, SoundSettings, Sprite, SpriteSheet, Texture,
     TileMap, Tileset,
 };
 use engine_core::{Color, Rect, Vec2};
@@ -20,7 +20,7 @@ use engine_graphics::{font::measure_text, Renderer};
 use engine_input::KeyCode;
 use engine_rpg::{
     find_interaction, wrap_text, y_sort, Calendar, Conversation, CropDb, Direction, Farm, Hero,
-    EquipSlot, Equipment, Inventory, ItemDb, ListMenu, MapObjects, Node, ObjectiveKind, QuestDb, QuestLog, Rng, SaveData, SaveError, Script, SkillDb,
+    Control, Controls, EquipSlot, Equipment, Inventory, ItemDb, ListMenu, MapObjects, Node, ObjectiveKind, QuestDb, QuestLog, Rng, SaveData, SaveError, Script, SkillDb,
     Ranch, Skills, SlotState, SpeciesDb, TitleAction, TitleKeys, TitleMode, TitleScreen, TopDownMover, Volume, Wallet, Weather,
 };
 use engine_tiled::{Properties, TiledMap};
@@ -35,6 +35,8 @@ mod progression;
 mod quests;
 mod chest_screen;
 mod craft_screen;
+mod controls_screen;
+mod keymap;
 mod weather_fx;
 mod recipes;
 mod ranch_screen;
@@ -47,6 +49,7 @@ use enemies::EnemyKind;
 use farming::Tool;
 use chest_screen::ChestScreen;
 use craft_screen::CraftScreen;
+use controls_screen::ControlsScreen;
 use ranch_screen::RanchScreen;
 use music::Track;
 use sfx::Sfx;
@@ -91,9 +94,13 @@ const QUEST_ROWS: usize = 5;
 const ITEM_ROWS: usize = 6; // item rows visible in the menu at once
 const PICKUP_SIZE: f32 = 24.0; // world units; walk over it to pick it up
 const TOAST_SECONDS: f32 = 2.5;
-const PAUSE_ENTRIES: [&str; 9] = ["Items", "Equipment", "Skills", "Quests", "Save", "Load", "Volume", "Title", "Close"];
+const PAUSE_ENTRIES: [&str; 10] = ["Items", "Equipment", "Skills", "Quests", "Save", "Load", "Volume", "Controls", "Title", "Close"];
 /// The entry that goes back to the title screen.
-const TITLE_ENTRY: usize = 7;
+const TITLE_ENTRY: usize = 8;
+/// The entry that opens the controls screen.
+const CONTROLS_ENTRY: usize = 7;
+/// Rebound keys are kept here, next to the saves.
+const SETTINGS_FILE: &str = "settings.txt";
 /// Which pause-menu entry is the volume slider.
 const VOLUME_ENTRY: usize = 6;
 const START_MAP: &str = "village";
@@ -654,6 +661,8 @@ enum PauseAction {
     Load,
     /// Back to the title screen.
     Title,
+    /// Open the controls screen.
+    Controls,
     /// Use the item in this bag slot.
     Use(usize),
     /// Take off the gear in this slot.
@@ -965,6 +974,10 @@ struct RpgGame {
     chest_screen: Option<ChestScreen>,
     prompt_chest: bool,
     craft_screen: Option<CraftScreen>,
+    /// The controls screen, opened from the pause menu (which stays open under it).
+    controls_screen: Option<ControlsScreen>,
+    /// Which keys do what.
+    controls: Controls,
     prompt_station: bool,
     weather_time: f32, // seconds, for animating rain and snow
     trail: VecDeque<Vec2>, // where the hero has been, for the companion to follow
@@ -1040,6 +1053,8 @@ impl RpgGame {
             chest_screen: None,
             prompt_chest: false,
             craft_screen: None,
+            controls_screen: None,
+            controls: Controls::new(),
             prompt_station: false,
             weather_time: 0.0,
             trail: VecDeque::new(),
@@ -1727,6 +1742,48 @@ impl RpgGame {
         (1.0 - self.calendar.daylight()) / 0.7 * DARKEST_NIGHT
     }
 
+    /// One frame of the controls screen: saves the settings whenever a key changes.
+    fn update_controls(&mut self, keys: controls_screen::Keys) {
+        let Some(screen) = self.controls_screen.as_mut() else {
+            return;
+        };
+        let frame = screen.update(keys, &mut self.controls);
+        if frame.changed {
+            self.save_settings();
+        }
+        if frame.leave {
+            self.controls_screen = None;
+        }
+    }
+
+    fn settings_path(&self) -> PathBuf {
+        self.save_dir.join(SETTINGS_FILE)
+    }
+
+    fn save_settings(&mut self) {
+        if let Err(e) = self.controls.to_save().save_to_file(self.settings_path()) {
+            self.show_toast(format!("Couldn't save the controls: {e}"));
+        }
+    }
+
+    /// Reads the settings file if there is one. A damaged file is ignored (the
+    /// standard keys are used) and the player is told.
+    fn load_settings(&mut self) {
+        let path = self.settings_path();
+        if !path.exists() {
+            return;
+        }
+        match SaveData::load_from_file(&path).and_then(|d| Controls::from_save(&d)) {
+            Ok(controls) => self.controls = controls,
+            Err(e) => self.show_toast(format!("Controls file ignored: {e}")),
+        }
+    }
+
+    /// The first key of `control`, for on-screen hints.
+    fn key_hint(&self, control: Control) -> &'static str {
+        self.controls.keys(control).iter().flatten().next().copied().unwrap_or("-")
+    }
+
     fn open_pause(&mut self) {
         self.pause = Some(Pause::new(&self.inventory, self.quests.active().len()));
     }
@@ -1773,6 +1830,7 @@ impl RpgGame {
                             Some(4) => PauseAction::Save,
                             Some(5) => PauseAction::Load,
                             Some(VOLUME_ENTRY) => PauseAction::Nothing,
+                            Some(CONTROLS_ENTRY) => PauseAction::Controls,
                             Some(TITLE_ENTRY) => PauseAction::Title,
                             _ => PauseAction::Close,
                         }
@@ -1839,6 +1897,7 @@ impl RpgGame {
             PauseAction::Close => self.pause = None,
             PauseAction::Use(slot) => self.use_item(slot),
             PauseAction::TakeOff(slot) => self.take_off(slot),
+            PauseAction::Controls => self.controls_screen = Some(ControlsScreen::new()),
             PauseAction::Title => {
                 self.pause = None;
                 self.show_title();
@@ -1923,6 +1982,7 @@ impl RpgGame {
         fresh.sfx = std::mem::take(&mut self.sfx);
         fresh.muted = self.muted;
         fresh.volume = self.volume;
+        fresh.controls = self.controls.clone();
         fresh.volume_dirty = true;
         fresh.sounds_loaded = self.sounds_loaded;
         fresh.music_now = self.music_now;
@@ -2339,39 +2399,46 @@ impl Game for RpgGame {
 
     fn update(&mut self, engine: &mut Engine) {
         let keyboard = engine.keyboard();
-        let input_map = engine.input_map();
-        let mouse = engine.mouse();
+        let controls = &self.controls;
+        let held = |c: Control| keymap::held(keyboard, controls, c);
+        let pressed = |c: Control| keymap::just_pressed(keyboard, controls, c);
         let mut input = Vec2::ZERO;
-        if input_map.is_action_pressed(InputAction::MoveLeft, keyboard, mouse) {
+        if held(Control::MoveLeft) {
             input.x -= 1.0;
         }
-        if input_map.is_action_pressed(InputAction::MoveRight, keyboard, mouse) {
+        if held(Control::MoveRight) {
             input.x += 1.0;
         }
-        if input_map.is_action_pressed(InputAction::MoveUp, keyboard, mouse) {
+        if held(Control::MoveUp) {
             input.y -= 1.0;
         }
-        if input_map.is_action_pressed(InputAction::MoveDown, keyboard, mouse) {
+        if held(Control::MoveDown) {
             input.y += 1.0;
         }
-        let confirm = [KeyCode::E, KeyCode::Enter, KeyCode::Space]
-            .iter()
-            .any(|k| keyboard.is_just_pressed(*k));
-        let up = [KeyCode::W, KeyCode::Up].iter().any(|k| keyboard.is_just_pressed(*k));
-        let down = [KeyCode::S, KeyCode::Down].iter().any(|k| keyboard.is_just_pressed(*k));
-        let menu_key = [KeyCode::Tab, KeyCode::I].iter().any(|k| keyboard.is_just_pressed(*k));
-        let use_key = keyboard.is_just_pressed(KeyCode::F);
-        let mute_key = keyboard.is_just_pressed(KeyCode::M);
+        // Enter and Escape are fixed; everything else follows the controls screen.
+        let enter = keyboard.is_just_pressed(KeyCode::Enter);
+        let confirm = pressed(Control::Interact) || enter;
+        let up = pressed(Control::MoveUp);
+        let down = pressed(Control::MoveDown);
+        let left = pressed(Control::MoveLeft);
+        let right = pressed(Control::MoveRight);
+        let menu_key = pressed(Control::Menu);
+        let use_key = pressed(Control::UseTool);
+        let mute_key = pressed(Control::Mute);
         let picked_tool = [
-            (KeyCode::Key1, Tool::Hoe),
-            (KeyCode::Key2, Tool::WateringCan),
-            (KeyCode::Key3, Tool::Seeds),
-            (KeyCode::Key4, Tool::Hand),
+            (Control::Tool1, Tool::Hoe),
+            (Control::Tool2, Tool::WateringCan),
+            (Control::Tool3, Tool::Seeds),
+            (Control::Tool4, Tool::Hand),
         ]
         .iter()
-        .find(|(k, _)| keyboard.is_just_pressed(*k))
+        .find(|(c, _)| pressed(*c))
         .map(|(_, t)| *t);
-        let back = menu_key || keyboard.is_just_pressed(KeyCode::Escape);
+        let escape = keyboard.is_just_pressed(KeyCode::Escape);
+        let back = menu_key || escape;
+        let capturing = self.controls_screen.as_ref().is_some_and(|s| s.is_capturing());
+        let pressed_key = keymap::pressed_key(keyboard);
+        let (release_key, companion_key) = (pressed(Control::Release), pressed(Control::Companion));
         self.input = input;
 
         let dt = engine.delta_time();
@@ -2385,37 +2452,21 @@ impl Game for RpgGame {
         } else if self.talk.is_some() {
             self.update_talk(dt, confirm, up, down);
         } else if self.shop.is_some() {
-            let pressed = |keys: [KeyCode; 2]| keys.iter().any(|k| keyboard.is_just_pressed(*k));
-            self.update_shop(shop_screen::Keys {
-                confirm,
-                all: use_key,
-                back,
-                up,
-                down,
-                left: pressed([KeyCode::A, KeyCode::Left]),
-                right: pressed([KeyCode::D, KeyCode::Right]),
-            });
+            self.update_shop(shop_screen::Keys { confirm, all: use_key, back, up, down, left, right });
         } else if self.ranch_screen.is_some() {
-            self.update_ranch(ranch_screen::Keys { confirm, collect: use_key, release: keyboard.is_just_pressed(KeyCode::R), companion: keyboard.is_just_pressed(KeyCode::C), back, up, down });
+            self.update_ranch(ranch_screen::Keys { confirm, collect: use_key, release: release_key, companion: companion_key, back, up, down });
         } else if self.craft_screen.is_some() {
             self.update_craft(craft_screen::Keys { confirm, back, up, down });
         } else if self.chest_screen.is_some() {
-            let pressed = |keys: [KeyCode; 3]| keys.iter().any(|k| keyboard.is_just_pressed(*k));
-            self.update_chest(chest_screen::Keys {
-                confirm,
-                one: use_key,
-                switch: pressed([KeyCode::A, KeyCode::D, KeyCode::Left]) || keyboard.is_just_pressed(KeyCode::Right),
-                back,
-                up,
-                down,
-            });
+            self.update_chest(chest_screen::Keys { confirm, one: use_key, switch: left || right, back, up, down });
+        } else if self.controls_screen.is_some() {
+            self.update_controls(controls_screen::Keys { confirm, back, escape, up, down, left, right, pressed: pressed_key });
         } else if self.pause.is_some() {
             self.update_pause(confirm, back, up, down);
-            let pressed = |keys: [KeyCode; 2]| keys.iter().any(|k| keyboard.is_just_pressed(*k));
-            if pressed([KeyCode::A, KeyCode::Left]) {
+            if left {
                 self.nudge_volume(-1);
             }
-            if pressed([KeyCode::D, KeyCode::Right]) {
+            if right {
                 self.nudge_volume(1);
             }
         } else if menu_key {
@@ -2431,7 +2482,7 @@ impl Game for RpgGame {
                 self.use_held_tool();
             }
         }
-        if mute_key {
+        if mute_key && !capturing {
             self.toggle_mute();
         }
         self.tick_time(dt);
@@ -2597,7 +2648,20 @@ impl Game for RpgGame {
             };
             renderer.draw_text(10, 62, &held, Color::new(1.0, 0.85, 0.3, 1.0), 1);
             let y = renderer.height() as i32 - 18;
-            renderer.draw_text(10, y, "WASD: walk   E: talk/sleep   1-4: tool   F: use   Tab: menu   M: sound", Color::WHITE, 1);
+            let hint = format!(
+                "{}{}{}{}: walk   {}: talk/sleep   {}-{}: tool   {}: use   {}: menu   {}: sound",
+                self.key_hint(Control::MoveUp),
+                self.key_hint(Control::MoveLeft),
+                self.key_hint(Control::MoveDown),
+                self.key_hint(Control::MoveRight),
+                self.key_hint(Control::Interact),
+                self.key_hint(Control::Tool1),
+                self.key_hint(Control::Tool4),
+                self.key_hint(Control::UseTool),
+                self.key_hint(Control::Menu),
+                self.key_hint(Control::Mute),
+            );
+            renderer.draw_text(10, y, &hint, Color::WHITE, 1);
 
             if let Some((message, _)) = &self.toast {
                 let half_width = measure_text(message, TEXT_SCALE).0 as i32 / 2;
@@ -2611,6 +2675,9 @@ impl Game for RpgGame {
             }
             if let Some(ranch_screen) = &self.ranch_screen {
                 ranch_screen.draw(renderer, &self.species, &self.assets.db, &self.ranch);
+            }
+            if let Some(screen) = &self.controls_screen {
+                screen.draw(renderer, &self.controls);
             }
             if let Some(craft_screen) = &self.craft_screen {
                 craft_screen.draw(renderer, &self.assets.recipes, &self.assets.db, &self.inventory);
@@ -2633,6 +2700,7 @@ impl Game for RpgGame {
 
 fn main() {
     let mut game = RpgGame::new();
+    game.load_settings();
     game.show_title();
     engine::run(game);
 }
@@ -5367,5 +5435,77 @@ mod tests {
         game.update_ranch(ranch_screen::Keys { back: true, ..Default::default() });
         assert!(game.companion_sprite().is_some());
         assert!((game.follower - game.pos).length() < FOLLOW_GAP * 2.0);
+    }
+
+    fn controls_keys(f: impl FnOnce(&mut controls_screen::Keys)) -> controls_screen::Keys {
+        let mut keys = controls_screen::Keys::default();
+        f(&mut keys);
+        keys
+    }
+
+    #[test]
+    fn the_pause_menu_opens_the_controls_screen_and_back_returns_to_it() {
+        let mut game = game_with_save_file("controls_open");
+        pause_select(&mut game, CONTROLS_ENTRY);
+        assert!(game.controls_screen.is_some() && game.pause.is_some());
+        assert_eq!(PAUSE_ENTRIES[CONTROLS_ENTRY], "Controls");
+        assert_eq!(PAUSE_ENTRIES[TITLE_ENTRY], "Title");
+        game.update_controls(controls_keys(|k| k.back = true));
+        assert!(game.controls_screen.is_none() && game.pause.is_some());
+        cleanup(&game);
+    }
+
+    #[test]
+    fn rebinding_a_key_is_saved_to_the_settings_file_and_loaded_again() {
+        let mut game = game_with_save_file("controls_save");
+        assert!(!game.settings_path().exists());
+        game.controls_screen = Some(ControlsScreen::new());
+        game.update_controls(controls_keys(|k| k.confirm = true)); // Move up, first key
+        game.update_controls(controls_keys(|k| k.pressed = Some("T")));
+        assert_eq!(game.controls.keys(Control::MoveUp)[0], Some("T"));
+        assert!(game.settings_path().exists());
+        let mut fresh = RpgGame::new();
+        fresh.save_dir = game.save_dir.clone();
+        fresh.load_settings();
+        assert_eq!(fresh.controls, game.controls);
+        assert!(fresh.toast.is_none());
+        cleanup(&game);
+    }
+
+    #[test]
+    fn a_damaged_settings_file_falls_back_to_the_standard_keys_and_says_so() {
+        let mut game = game_with_save_file("controls_bad");
+        std::fs::write(game.settings_path(), "not a settings file").unwrap();
+        game.load_settings();
+        assert!(game.controls.is_default());
+        assert!(game.toast.as_ref().is_some_and(|t| t.0.starts_with("Controls file ignored")));
+        let mut clash = Controls::new().to_save();
+        clash.set("key.mute.1", "F").unwrap();
+        clash.save_to_file(game.settings_path()).unwrap();
+        game.toast = None;
+        game.load_settings();
+        assert!(game.controls.is_default() && game.toast.is_some());
+        cleanup(&game);
+    }
+
+    #[test]
+    fn a_new_game_keeps_the_players_keys() {
+        let mut game = game_with_save_file("controls_new");
+        game.controls.bind(Control::Mute, 0, "N").unwrap();
+        game.start_new_game(1);
+        assert_eq!(game.controls.keys(Control::Mute)[0], Some("N"));
+        cleanup(&game);
+    }
+
+    #[test]
+    fn the_hud_hint_follows_the_bound_keys() {
+        let mut game = game_with_save_file("controls_hint");
+        assert_eq!(game.key_hint(Control::UseTool), "F");
+        game.controls.bind(Control::UseTool, 0, "G").unwrap();
+        assert_eq!(game.key_hint(Control::UseTool), "G");
+        game.controls.bind(Control::Tool1, 0, "Z").unwrap();
+        game.controls.clear(Control::Tool1, 1).unwrap();
+        assert_eq!(game.key_hint(Control::Tool1), "Z");
+        cleanup(&game);
     }
 }
