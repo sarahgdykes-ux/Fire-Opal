@@ -34,6 +34,8 @@ mod music;
 mod progression;
 mod quests;
 mod chest_screen;
+mod craft_screen;
+mod recipes;
 mod ranch_screen;
 mod shop_screen;
 mod sfx;
@@ -43,6 +45,7 @@ use battle::{BattleScreen, Finish, Keys};
 use enemies::EnemyKind;
 use farming::Tool;
 use chest_screen::ChestScreen;
+use craft_screen::CraftScreen;
 use ranch_screen::RanchScreen;
 use music::Track;
 use sfx::Sfx;
@@ -273,6 +276,7 @@ struct Assets {
     enemy_textures: Vec<(&'static str, Arc<Texture>)>,
     db: ItemDb,
     quests: QuestDb,
+    recipes: engine_rpg::RecipeDb,
 }
 
 impl Assets {
@@ -284,6 +288,7 @@ impl Assets {
             npc_sheet: make_character_sheet(NPC_SHIRT),
             item_sheet: items::make_item_sheet(),
             enemy_textures: enemies::all().iter().map(|k| (k.id, Arc::new(enemies::make_texture(k)))).collect(),
+            recipes: recipes::recipe_db(&db),
             db,
             quests,
         }
@@ -319,6 +324,12 @@ struct Door {
     rect: Rect,
 }
 
+/// A crafting station (workbench, anvil, ...): solid; press E facing it.
+struct Station {
+    rect: Rect,
+    station: String, // which recipes it offers
+}
+
 /// One loaded map: tiles, objects from its Tiled file, and scenery.
 struct Area {
     name: String,
@@ -335,6 +346,7 @@ struct Area {
     doors: Vec<Door>,  // locked doors still shut; solid, press E with the key
     stairs: Vec<Rect>, // just decoration, drawn over a warp
     chests: Vec<Rect>, // solid; stand in front and press E to use the storage chest
+    stations: Vec<Station>, // solid; stand in front and press E to craft
 }
 
 /// The conversation for an NPC: a code-defined branching script if its `script`
@@ -545,7 +557,18 @@ fn load_area(
         }
         chests.push(prop.rect);
     }
-    Ok(Area { name: name.to_string(), map, objects, trees, trunks, npcs, pickups, foes, fields, beds, barns, doors, stairs, chests })
+    let mut stations = Vec::new();
+    for prop in objects.props_of("workbench") {
+        if prop.rect.size().x <= 0.0 || prop.rect.size().y <= 0.0 {
+            return Err(format!("{name}: workbench '{}' needs a box, not a point", prop.name));
+        }
+        let station = prop.properties.get_str("station").ok_or_else(|| format!("{name}: workbench '{}' needs a 'station' property", prop.name))?;
+        if recipes::station_title(station).is_none() {
+            return Err(format!("{name}: workbench '{}' uses unknown station '{station}'", prop.name));
+        }
+        stations.push(Station { rect: prop.rect, station: station.to_string() });
+    }
+    Ok(Area { name: name.to_string(), map, objects, trees, trunks, npcs, pickups, foes, fields, beds, barns, doors, stairs, chests, stations })
 }
 
 /// The dialogue's wrapping for a window `window_width` pixels wide.
@@ -940,6 +963,8 @@ struct RpgGame {
     chest: Inventory, // the storage chest's contents, shared by every chest
     chest_screen: Option<ChestScreen>,
     prompt_chest: bool,
+    craft_screen: Option<CraftScreen>,
+    prompt_station: bool,
     trail: VecDeque<Vec2>, // where the hero has been, for the companion to follow
     follower: Vec2,        // the companion's body centre in the world
     talk_shop: Option<String>, // the shop to open once the current conversation ends
@@ -1012,6 +1037,8 @@ impl RpgGame {
             chest: Inventory::new(chest_screen::CHEST_SLOTS),
             chest_screen: None,
             prompt_chest: false,
+            craft_screen: None,
+            prompt_station: false,
             trail: VecDeque::new(),
             follower: pos,
             talk_shop: None,
@@ -1034,6 +1061,7 @@ impl RpgGame {
             || area.barns.iter().any(|b| b.intersects(rect))
             || area.doors.iter().any(|d| d.rect.intersects(rect))
             || area.chests.iter().any(|c| c.intersects(rect))
+            || area.stations.iter().any(|s| s.rect.intersects(rect))
     }
 
     /// Switches to map `map` and puts the player at its spawn `spawn`. If the
@@ -1095,6 +1123,47 @@ impl RpgGame {
         };
         if screen.update(keys, &self.assets.db, &mut self.inventory, &mut self.chest) {
             self.chest_screen = None;
+        }
+    }
+
+    /// The crafting station the player is facing and close enough to use.
+    fn station_in_front(&self) -> Option<usize> {
+        let rects: Vec<Rect> = self.area.stations.iter().map(|s| s.rect).collect();
+        find_interaction(Self::player_rect_at(self.pos), self.mover.facing(), TALK_REACH, &rects)
+    }
+
+    /// Opens the crafting screen when facing a station. Returns whether it did.
+    fn try_open_station(&mut self) -> bool {
+        let Some(i) = self.station_in_front() else {
+            return false;
+        };
+        let station = self.area.stations[i].station.clone();
+        let title = recipes::station_title(&station).unwrap_or("Crafting");
+        self.craft_screen = Some(CraftScreen::new(title, &station, &self.assets.recipes));
+        true
+    }
+
+    /// One frame of the crafting screen: crafts, pays out experience, closes on leaving.
+    fn update_craft(&mut self, keys: craft_screen::Keys) {
+        let Some(screen) = self.craft_screen.as_mut() else {
+            return;
+        };
+        let level = self.skills.level(progression::CRAFTING);
+        let bonus = progression::craft_bonus(&self.skill_db, level);
+        let db = &self.assets.db;
+        // Food and potions get the perk bonus; gear never does.
+        let extra_for = |r: &engine_rpg::Recipe| if db.get(&r.output).map_or(false, |d| d.equip.is_none()) { bonus } else { 0 };
+        let frame = screen.update(keys, &self.assets.recipes, &self.assets.db, &mut self.inventory, &extra_for);
+        if frame.leave {
+            self.craft_screen = None;
+            return;
+        }
+        if frame.crafted.is_some() {
+            self.play(Sfx::Pickup);
+            let xp = progression::xp(&self.skill_db, progression::CRAFTING, "craft");
+            if let Some(line) = self.award(progression::CRAFTING, xp) {
+                self.show_toast(line);
+            }
         }
     }
 
@@ -1430,7 +1499,7 @@ impl RpgGame {
 
     /// Whether the game clock is running (it stops for conversations, menus and battles).
     fn time_flows(&self) -> bool {
-        self.title.is_none() && self.talk.is_none() && self.pause.is_none() && self.battle.is_none() && self.shop.is_none() && self.ranch_screen.is_none() && self.chest_screen.is_none()
+        self.title.is_none() && self.talk.is_none() && self.pause.is_none() && self.battle.is_none() && self.shop.is_none() && self.ranch_screen.is_none() && self.chest_screen.is_none() && self.craft_screen.is_none()
     }
 
     /// Lets `dt` seconds of real time pass. Reaching bedtime makes the hero pass out.
@@ -2043,6 +2112,8 @@ impl RpgGame {
         self.prompt_barn = false;
         self.chest_screen = None;
         self.prompt_chest = false;
+        self.craft_screen = None;
+        self.prompt_station = false;
         self.shop = None;
         self.talk_shop = None;
         self.prompt_bed = false;
@@ -2072,7 +2143,7 @@ impl RpgGame {
     /// player is standing on one.
     fn step(&mut self, dt: f32) {
         self.prev_pos = self.pos;
-        let frozen = self.title.is_some() || self.talk.is_some() || self.pause.is_some() || self.battle.is_some() || self.shop.is_some() || self.ranch_screen.is_some() || self.chest_screen.is_some();
+        let frozen = self.title.is_some() || self.talk.is_some() || self.pause.is_some() || self.battle.is_some() || self.shop.is_some() || self.ranch_screen.is_some() || self.chest_screen.is_some() || self.craft_screen.is_some();
         let input = if frozen { Vec2::ZERO } else { self.input };
         let motion = self.mover.steer(input) * dt;
 
@@ -2302,6 +2373,8 @@ impl Game for RpgGame {
             });
         } else if self.ranch_screen.is_some() {
             self.update_ranch(ranch_screen::Keys { confirm, collect: use_key, release: keyboard.is_just_pressed(KeyCode::R), companion: keyboard.is_just_pressed(KeyCode::C), back, up, down });
+        } else if self.craft_screen.is_some() {
+            self.update_craft(craft_screen::Keys { confirm, back, up, down });
         } else if self.chest_screen.is_some() {
             let pressed = |keys: [KeyCode; 3]| keys.iter().any(|k| keyboard.is_just_pressed(*k));
             self.update_chest(chest_screen::Keys {
@@ -2324,7 +2397,7 @@ impl Game for RpgGame {
         } else if menu_key {
             self.open_pause();
         } else {
-            if confirm && !self.start_talk(window_width) && !self.try_open_barn() && !self.try_open_chest() && !self.try_unlock_door() {
+            if confirm && !self.start_talk(window_width) && !self.try_open_barn() && !self.try_open_chest() && !self.try_open_station() && !self.try_unlock_door() {
                 self.try_sleep();
             }
             if let Some(tool) = picked_tool {
@@ -2343,6 +2416,7 @@ impl Game for RpgGame {
         self.prompt_bed = free && self.bed_in_front().is_some();
         self.prompt_barn = free && self.barn_in_front().is_some();
         self.prompt_chest = free && self.chest_in_front().is_some();
+        self.prompt_station = free && self.station_in_front().is_some();
         if let Some(toast) = self.toast.as_mut() {
             toast.1 -= dt;
         }
@@ -2390,6 +2464,9 @@ impl Game for RpgGame {
             for chest in &self.area.chests {
                 farming::draw_chest(renderer, camera, *chest);
             }
+            for station in &self.area.stations {
+                farming::draw_station(renderer, camera, station.rect, &station.station);
+            }
             for stairs in &self.area.stairs {
                 farming::draw_stairs(renderer, camera, *stairs);
             }
@@ -2435,6 +2512,15 @@ impl Game for RpgGame {
                     let label = "[E] unlock";
                     let half_width = measure_text(label, 1).0 as i32 / 2;
                     renderer.draw_text(screen.x as i32 - half_width, screen.y as i32, label, Color::WHITE, 1);
+                }
+            }
+
+            if self.prompt_station {
+                if let Some(station) = self.station_in_front().map(|i| &self.area.stations[i]) {
+                    let screen = camera.world_to_screen(Vec2::new(station.rect.center().x, station.rect.min.y - 8.0));
+                    let label = format!("[E] {}", recipes::station_title(&station.station).unwrap_or("craft").to_lowercase());
+                    let half_width = measure_text(&label, 1).0 as i32 / 2;
+                    renderer.draw_text(screen.x as i32 - half_width, screen.y as i32, &label, Color::WHITE, 1);
                 }
             }
 
@@ -2498,6 +2584,9 @@ impl Game for RpgGame {
             }
             if let Some(ranch_screen) = &self.ranch_screen {
                 ranch_screen.draw(renderer, &self.species, &self.assets.db, &self.ranch);
+            }
+            if let Some(craft_screen) = &self.craft_screen {
+                craft_screen.draw(renderer, &self.assets.recipes, &self.assets.db, &self.inventory);
             }
             if let Some(chest_screen) = &self.chest_screen {
                 chest_screen.draw(renderer, &self.assets.db, &self.inventory, &self.chest);
@@ -3322,6 +3411,60 @@ mod tests {
         old.load_game(&game.save_path).unwrap();
         assert!(old.chest.is_empty());
         cleanup(&game);
+    }
+
+    /// Puts the player in `map`, just south of its first crafting station and facing it.
+    fn stand_at_station(game: &mut RpgGame, map: &str, spawn: &str) {
+        game.enter(map, spawn).unwrap();
+        let rect = game.area.stations[0].rect;
+        game.pos = Vec2::new(rect.center().x, rect.max.y + PLAYER_BOX / 2.0 + 4.0);
+        game.prev_pos = game.pos;
+        game.mover = TopDownMover::new(WALK_SPEED).with_facing(Direction::Up);
+    }
+
+    #[test]
+    fn the_cabin_workbench_crafts_from_the_bag_and_earns_crafting_experience() {
+        let db = items::item_db();
+        let mut game = RpgGame::new();
+        stand_at_station(&mut game, "cabin", "door");
+        assert!(game.hits_obstacle(game.area.stations[0].rect), "the bench is solid");
+        assert!(game.try_open_station());
+        assert!(game.craft_screen.is_some() && !game.time_flows());
+        // Brew Potion is the first recipe: 3 berries and a slime jelly make 2 potions.
+        game.inventory.add(&db, "berry", 3).unwrap();
+        game.inventory.add(&db, "slime_jelly", 1).unwrap();
+        game.update_craft(craft_screen::Keys { confirm: true, ..Default::default() });
+        assert_eq!((game.inventory.count("berry"), game.inventory.count("slime_jelly"), game.inventory.count("potion")), (0, 0, 2));
+        assert_eq!(game.skills.xp(progression::CRAFTING), 3);
+        // Nothing left: nothing happens and no experience.
+        game.update_craft(craft_screen::Keys { confirm: true, ..Default::default() });
+        assert_eq!(game.inventory.count("potion"), 2);
+        assert_eq!(game.skills.xp(progression::CRAFTING), 3);
+        game.update_craft(craft_screen::Keys { back: true, ..Default::default() });
+        assert!(game.craft_screen.is_none() && game.time_flows());
+    }
+
+    #[test]
+    fn the_crafting_perk_adds_to_food_and_potions_but_never_gear() {
+        let db = items::item_db();
+        let mut game = RpgGame::new();
+        game.skills.gain(progression::CRAFTING, 100_000).unwrap();
+        let bonus = progression::craft_bonus(&game.skill_db, game.skills.level(progression::CRAFTING));
+        assert!(bonus >= 1, "a master crafter gets a bonus");
+        stand_at_station(&mut game, "cabin", "door");
+        assert!(game.try_open_station());
+        game.inventory.add(&db, "berry", 3).unwrap();
+        game.inventory.add(&db, "slime_jelly", 1).unwrap();
+        game.update_craft(craft_screen::Keys { confirm: true, ..Default::default() });
+        assert_eq!(game.inventory.count("potion"), 2 + bonus);
+        // The anvil's gear recipes make exactly one.
+        game.craft_screen = None;
+        stand_at_station(&mut game, "town", "west_gate");
+        assert!(game.try_open_station());
+        game.inventory.add(&db, "fox_fur", 3).unwrap();
+        game.inventory.add(&db, "slime_jelly", 1).unwrap();
+        game.update_craft(craft_screen::Keys { confirm: true, ..Default::default() }); // Sew Leather Vest comes first at the anvil
+        assert_eq!(game.inventory.count("leather_vest"), 1);
     }
 
     #[test]

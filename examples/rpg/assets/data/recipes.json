@@ -1,0 +1,31 @@
+{
+  "recipes": [
+    { "id": "brew_potion", "name": "Brew Potion", "station": "workbench",
+      "inputs": [ { "item": "berry", "qty": 3 }, { "item": "slime_jelly", "qty": 1 } ],
+      "output": { "item": "potion", "qty": 2 } },
+    { "id": "bake_treats", "name": "Bake Treats", "station": "workbench",
+      "inputs": [ { "item": "turnip", "qty": 1 }, { "item": "berry", "qty": 2 } ],
+      "output": { "item": "treat", "qty": 3 } },
+    { "id": "cook_stew", "name": "Cook Stew", "station": "workbench",
+      "inputs": [ { "item": "tomato", "qty": 1 }, { "item": "turnip", "qty": 1 }, { "item": "mushroom", "qty": 1 } ],
+      "output": { "item": "hearty_stew", "qty": 1 } },
+    { "id": "mix_elixir", "name": "Mix Elixir", "station": "workbench",
+      "inputs": [ { "item": "potion", "qty": 2 }, { "item": "glow_moss", "qty": 1 } ],
+      "output": { "item": "elixir", "qty": 1 } },
+    { "id": "tie_sprint_charm", "name": "Tie Sprint Charm", "station": "workbench",
+      "inputs": [ { "item": "bat_down", "qty": 2 }, { "item": "fox_fur", "qty": 1 } ],
+      "output": { "item": "sprint_charm", "qty": 1 } },
+    { "id": "sew_vest", "name": "Sew Leather Vest", "station": "anvil",
+      "inputs": [ { "item": "fox_fur", "qty": 3 }, { "item": "slime_jelly", "qty": 1 } ],
+      "output": { "item": "leather_vest", "qty": 1 } },
+    { "id": "forge_iron_sword", "name": "Forge Iron Sword", "station": "anvil",
+      "inputs": [ { "item": "wooden_sword", "qty": 1 }, { "item": "iron_ore", "qty": 3 } ],
+      "output": { "item": "iron_sword", "qty": 1 } },
+    { "id": "forge_iron_mail", "name": "Forge Iron Mail", "station": "anvil",
+      "inputs": [ { "item": "leather_vest", "qty": 1 }, { "item": "iron_ore", "qty": 4 } ],
+      "output": { "item": "iron_mail", "qty": 1 } },
+    { "id": "set_heart_charm", "name": "Set Heart Charm", "station": "anvil",
+      "inputs": [ { "item": "glow_moss", "qty": 3 }, { "item": "iron_ore", "qty": 1 } ],
+      "output": { "item": "heart_charm", "qty": 1 } }
+  ]
+}

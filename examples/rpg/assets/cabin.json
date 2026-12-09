@@ -10,7 +10,7 @@
  "tilewidth": 16,
  "tileheight": 16,
  "nextlayerid": 3,
- "nextobjectid": 301,
+ "nextobjectid": 302,
  "tilesets": [
   {
    "firstgid": 1,
@@ -185,6 +185,25 @@
      "height": 16,
      "rotation": 0,
      "visible": true
+    },
+    {
+     "id": 301,
+     "name": "Workbench",
+     "type": "workbench",
+     "class": "workbench",
+     "x": 80,
+     "y": 16,
+     "width": 32,
+     "height": 16,
+     "rotation": 0,
+     "visible": true,
+     "properties": [
+      {
+       "name": "station",
+       "type": "string",
+       "value": "workbench"
+      }
+     ]
     }
    ]
   }

@@ -13,6 +13,13 @@
       "max_level": 10,
       "perk": { "what": "foraged pickup", "levels": [3, 7] },
       "xp": { "forage": 2 }
+    },
+    {
+      "id": "crafting",
+      "name": "Crafting",
+      "max_level": 10,
+      "perk": { "what": "extra from each potion or meal", "levels": [4, 8] },
+      "xp": { "craft": 3 }
     }
   ]
 }

@@ -23,7 +23,7 @@ fn put(tex: &mut Texture, icon: u32, x: i32, y: i32, w: i32, h: i32, color: Colo
 
 /// A sheet of 16x16 icons, in the order of the items' `icon` numbers.
 pub fn make_item_sheet() -> SpriteSheet {
-    let mut tex = Texture::new(ICON * 23, ICON);
+    let mut tex = Texture::new(ICON * 26, ICON);
 
     // 0: apple
     let red = Color::new(0.85, 0.15, 0.15, 1.0);
@@ -183,6 +183,29 @@ pub fn make_item_sheet() -> SpriteSheet {
     put(&mut tex, 22, 4, 12, 8, 2, Color::new(0.1, 0.45, 0.45, 1.0)); // shade
     put(&mut tex, 22, 6, 7, 2, 2, Color::new(0.8, 1.0, 0.95, 1.0)); // glow
     put(&mut tex, 22, 10, 9, 1, 1, Color::new(0.8, 1.0, 0.95, 1.0));
+    // 23: elixir (a round flask of glowing blue)
+    let flask = Color::new(0.75, 0.9, 1.0, 1.0);
+    let tonic = Color::new(0.2, 0.55, 0.95, 1.0);
+    put(&mut tex, 23, 6, 2, 4, 3, Color::new(0.55, 0.35, 0.15, 1.0)); // cork
+    put(&mut tex, 23, 7, 5, 2, 2, flask);
+    put(&mut tex, 23, 4, 7, 8, 7, flask);
+    put(&mut tex, 23, 5, 8, 6, 5, tonic);
+    put(&mut tex, 23, 6, 8, 2, 2, Color::new(0.8, 0.95, 1.0, 1.0)); // glow
+    // 24: hearty stew (a bowl with steam)
+    let bowl = Color::new(0.6, 0.35, 0.2, 1.0);
+    put(&mut tex, 24, 2, 8, 12, 5, bowl);
+    put(&mut tex, 24, 4, 13, 8, 1, bowl);
+    put(&mut tex, 24, 3, 7, 10, 2, Color::new(0.85, 0.5, 0.2, 1.0)); // stew
+    put(&mut tex, 24, 5, 7, 2, 1, Color::new(0.4, 0.7, 0.3, 1.0)); // a pea
+    put(&mut tex, 24, 6, 3, 1, 3, Color::new(0.9, 0.9, 0.95, 1.0)); // steam
+    put(&mut tex, 24, 9, 2, 1, 4, Color::new(0.9, 0.9, 0.95, 1.0));
+    // 25: iron ore (a rusty lump)
+    let rock = Color::new(0.45, 0.42, 0.42, 1.0);
+    put(&mut tex, 25, 3, 7, 10, 6, rock);
+    put(&mut tex, 25, 5, 5, 6, 3, rock);
+    put(&mut tex, 25, 4, 8, 3, 2, Color::new(0.7, 0.35, 0.2, 1.0)); // rust
+    put(&mut tex, 25, 9, 10, 3, 2, Color::new(0.7, 0.35, 0.2, 1.0));
+    put(&mut tex, 25, 6, 6, 2, 1, Color::new(0.7, 0.7, 0.72, 1.0)); // glint
 
     SpriteSheet::new(tex, ICON, ICON)
 }

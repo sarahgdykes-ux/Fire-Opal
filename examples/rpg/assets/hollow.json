@@ -10,7 +10,7 @@
  "tilewidth": 16,
  "tileheight": 16,
  "nextlayerid": 3,
- "nextobjectid": 17,
+ "nextobjectid": 19,
  "tilesets": [
   {
    "firstgid": 1,
@@ -408,6 +408,66 @@
        "name": "item",
        "type": "string",
        "value": "old_key"
+      }
+     ]
+    },
+    {
+     "id": 17,
+     "name": "ore1",
+     "type": "pickup",
+     "class": "pickup",
+     "x": 72,
+     "y": 208,
+     "width": 0,
+     "height": 0,
+     "point": true,
+     "rotation": 0,
+     "visible": true,
+     "properties": [
+      {
+       "name": "item",
+       "type": "string",
+       "value": "iron_ore"
+      },
+      {
+       "name": "qty",
+       "type": "int",
+       "value": 2
+      },
+      {
+       "name": "forage",
+       "type": "bool",
+       "value": true
+      }
+     ]
+    },
+    {
+     "id": 18,
+     "name": "ore2",
+     "type": "pickup",
+     "class": "pickup",
+     "x": 408,
+     "y": 120,
+     "width": 0,
+     "height": 0,
+     "point": true,
+     "rotation": 0,
+     "visible": true,
+     "properties": [
+      {
+       "name": "item",
+       "type": "string",
+       "value": "iron_ore"
+      },
+      {
+       "name": "qty",
+       "type": "int",
+       "value": 2
+      },
+      {
+       "name": "forage",
+       "type": "bool",
+       "value": true
       }
      ]
     }

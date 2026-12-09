@@ -9,10 +9,11 @@ use engine_rpg::SkillDb;
 
 pub const FARMING: &str = "farming";
 pub const FORAGING: &str = "foraging";
+pub const CRAFTING: &str = "crafting";
 
 /// The experience actions the game looks up, per skill. `harvest_per_day`
 /// is optional (it counts as 0).
-const REQUIRED_ACTIONS: [(&str, &[&str]); 2] = [(FARMING, &["till", "water", "plant", "harvest"]), (FORAGING, &["forage"])];
+const REQUIRED_ACTIONS: [(&str, &[&str]); 3] = [(FARMING, &["till", "water", "plant", "harvest"]), (FORAGING, &["forage"]), (CRAFTING, &["craft"])];
 
 /// Checks `db` has the skills, perks and experience rewards the game uses.
 pub fn validate(db: &SkillDb) -> Result<(), String> {
@@ -59,6 +60,11 @@ pub fn forage_bonus(db: &SkillDb, foraging_level: u32) -> u32 {
     db.get(FORAGING).map_or(0, |d| d.bonus(foraging_level))
 }
 
+/// Extra items from crafting food and potions (never gear).
+pub fn craft_bonus(db: &SkillDb, crafting_level: u32) -> u32 {
+    db.get(CRAFTING).map_or(0, |d| d.bonus(crafting_level))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -67,7 +73,7 @@ mod tests {
     #[test]
     fn the_data_file_is_valid_and_matches_the_game() {
         let db = skill_db();
-        assert_eq!(db.len(), 2);
+        assert_eq!(db.len(), 3);
         assert!(validate(&db).is_ok());
     }
 
@@ -83,7 +89,7 @@ mod tests {
             if perk {
                 farming = farming.with_perk("harvest", &[5]);
             }
-            engine_rpg::SkillDb::new(vec![farming, SkillDef::new(FORAGING, "Foraging").with_perk("x", &[3]).with_xp("forage", 2)]).unwrap()
+            engine_rpg::SkillDb::new(vec![farming, SkillDef::new(FORAGING, "Foraging").with_perk("x", &[3]).with_xp("forage", 2), SkillDef::new(CRAFTING, "Crafting").with_perk("x", &[4]).with_xp("craft", 3)]).unwrap()
         };
         assert!(validate(&all(true, true)).is_ok());
         assert!(validate(&all(false, true)).unwrap_err().contains("'farming' needs a perk"));

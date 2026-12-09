@@ -169,3 +169,22 @@ pub fn draw_chest(renderer: &mut Renderer, camera: &Camera, rect: Rect) {
     renderer.fill_rect_world(camera, at(w - 8.0, 0.0, 4.0, h), Color::new(0.3, 0.3, 0.35, 1.0));
     renderer.fill_rect_world(camera, at(w * 0.5 - 3.0, h * 0.4 - 3.0, 6.0, 8.0), Color::new(0.95, 0.8, 0.2, 1.0));
 }
+
+/// A crafting station: a workbench (planks, a vice and tools) or an anvil (dark iron on a block).
+pub fn draw_station(renderer: &mut Renderer, camera: &Camera, rect: Rect, station: &str) {
+    let (w, h) = (rect.size().x, rect.size().y);
+    let at = |dx: f32, dy: f32, bw: f32, bh: f32| Rect::from_min_size(rect.min + Vec2::new(dx, dy), Vec2::new(bw, bh));
+    if station == "anvil" {
+        renderer.fill_rect_world(camera, at(w * 0.25, h * 0.55, w * 0.5, h * 0.45), Color::new(0.4, 0.28, 0.15, 1.0));
+        renderer.fill_rect_world(camera, at(w * 0.1, h * 0.15, w * 0.8, h * 0.45), Color::new(0.22, 0.22, 0.27, 1.0));
+        renderer.fill_rect_world(camera, at(w * 0.1, h * 0.15, w * 0.8, 3.0), Color::new(0.5, 0.5, 0.58, 1.0));
+        renderer.fill_rect_world(camera, at(0.0, h * 0.28, w * 0.15, h * 0.18), Color::new(0.22, 0.22, 0.27, 1.0));
+    } else {
+        renderer.fill_rect_world(camera, rect, Color::new(0.5, 0.33, 0.16, 1.0));
+        renderer.fill_rect_world(camera, at(0.0, 0.0, w, h * 0.3), Color::new(0.68, 0.48, 0.25, 1.0));
+        renderer.fill_rect_world(camera, at(4.0, h * 0.3, 4.0, h * 0.7), Color::new(0.35, 0.22, 0.1, 1.0));
+        renderer.fill_rect_world(camera, at(w - 8.0, h * 0.3, 4.0, h * 0.7), Color::new(0.35, 0.22, 0.1, 1.0));
+        renderer.fill_rect_world(camera, at(w * 0.15, 3.0, 8.0, 6.0), Color::new(0.65, 0.65, 0.7, 1.0)); // a tool
+        renderer.fill_rect_world(camera, at(w * 0.6, 3.0, 12.0, 4.0), Color::new(0.8, 0.3, 0.25, 1.0));
+    }
+}
