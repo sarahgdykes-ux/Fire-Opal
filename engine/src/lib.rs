@@ -8,7 +8,7 @@ use winit::{
     window::{Window, WindowId},
 };
 
-use engine_core::{scale_blit, Layout, ScaleMode, Time};
+use engine_core::{scale_blit, Layout, Time};
 use engine_graphics::{Renderer, Camera};
 use engine_input::{Keyboard, Mouse, InputMap, KeyCode, MouseButton};
 use engine_audio::AudioManager;
