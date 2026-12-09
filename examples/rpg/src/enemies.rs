@@ -167,7 +167,7 @@ mod tests {
     #[test]
     fn a_level_one_hero_beats_each_kind_nearly_always() {
         use engine_rpg::{Action, Battle, Hero, Outcome, Rng};
-        for k in all() {
+        for k in all().iter().filter(|k| k.id != "golem") {
             let mut wins = 0;
             for seed in 0..200 {
                 let hero = Hero::new("Hero");
@@ -179,5 +179,35 @@ mod tests {
             }
             assert!(wins >= 190, "{}: only {wins}/200 wins", k.id);
         }
+    }
+
+    #[test]
+    fn the_golem_is_a_boss_that_needs_gear_and_levels() {
+        use engine_rpg::{Action, Battle, Bonus, Hero, Outcome, Rng};
+        let golem = kind("golem").expect("the golem exists");
+        for k in all().iter().filter(|k| k.id != "golem") {
+            assert!(golem.stats().max_hp > k.stats().max_hp && golem.xp > k.xp, "{} should be weaker than the golem", k.id);
+        }
+        // Plain attacks only: a hero in the shop's best gear, at a few different experience levels.
+        let wins = |xp: u32, gear: bool| {
+            (0..200)
+                .filter(|&seed| {
+                    let mut hero = Hero::new("Hero");
+                    hero.gain_xp(xp);
+                    if gear {
+                        hero.set_bonus(Bonus { max_hp: 10, attack: 7, defense: 6, speed: 0 });
+                    }
+                    hero.restore_full();
+                    let mut b = Battle::new("Hero", hero.stats(), vec![(golem.name.to_string(), golem.stats(), golem.xp)], Rng::new(seed)).unwrap();
+                    while b.outcome().is_none() {
+                        b.submit(Action::Attack { target: 0 }).unwrap();
+                    }
+                    matches!(b.outcome(), Some(Outcome::Victory { .. }))
+                })
+                .count()
+        };
+        assert!(wins(0, false) < 10, "a bare level-1 hero should not beat the golem");
+        assert!(wins(0, true) < 40, "gear alone is not enough");
+        assert!(wins(200, true) >= 190, "a levelled hero in good gear wins even with plain attacks");
     }
 }

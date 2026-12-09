@@ -79,6 +79,17 @@
       "requires": "forest_patrol",
       "objectives": [ { "kind": "defeat", "target": "fox", "count": 3 } ],
       "reward": { "gold": 120, "xp": 40, "items": [ { "item": "heart_charm" } ] }
+    },
+    {
+      "id": "into_the_hollow",
+      "name": "Into the Hollow",
+      "description": "Defeat the Stone Golem in the cave north-east of Stonebridge.",
+      "offer": "A Stone Golem has woken in the cave in the north-east corner of town.\n\nIt is slow but hits hard. Bring potions, and put it back to sleep.",
+      "progress": "The golem still stands guard in the deepest room of the cave.",
+      "done": "You did it! The cave is quiet again.\n\nStonebridge will remember this. Take this with our thanks.",
+      "requires": "stonebridge_watch",
+      "objectives": [ { "kind": "defeat", "target": "golem", "count": 1 } ],
+      "reward": { "gold": 250, "xp": 80, "items": [ { "item": "potion", "qty": 3 } ] }
     }
   ]
 }

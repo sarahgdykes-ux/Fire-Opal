@@ -9,11 +9,12 @@ const SCALE: f32 = 2.0;
 const PLAYER_BOX: f32 = 20.0; // keep in step with src/main.rs
 const FEET_OFFSET: f32 = PLAYER_BOX / 2.0;
 
-const MAPS: [(&str, &str); 4] = [
+const MAPS: [(&str, &str); 5] = [
     ("village", include_str!("../assets/village.json")),
     ("cabin", include_str!("../assets/cabin.json")),
     ("forest", include_str!("../assets/forest.json")),
     ("town", include_str!("../assets/town.json")),
+    ("hollow", include_str!("../assets/hollow.json")),
 ];
 
 fn load(name: &str) -> (TiledMap, MapObjects) {
@@ -95,7 +96,7 @@ fn warps_sit_on_walkable_tiles() {
 
 #[test]
 fn trees_stand_on_open_ground() {
-    for (name, count) in [("village", 9), ("cabin", 0), ("forest", 19), ("town", 9)] {
+    for (name, count) in [("village", 9), ("cabin", 0), ("forest", 19), ("town", 9), ("hollow", 0)] {
         let (tiled, objects) = load(name);
         assert_eq!(objects.props_of("tree").count(), count, "{name}");
         for tree in objects.props_of("tree") {
@@ -154,7 +155,7 @@ fn pickups_lie_on_open_ground_with_unique_valid_names() {
             }
         }
     }
-    assert_eq!(found, 16, "8 in the village and cabin, 6 in the forest, 2 in the town");
+    assert_eq!(found, 20, "8 in the village and cabin, 6 in the forest, 2 in the town, 4 in the hollow");
 }
 
 #[test]
@@ -189,7 +190,7 @@ fn enemies_stand_on_open_ground_away_from_arrivals_with_valid_groups() {
             }
         }
     }
-    assert_eq!(found, 10, "3 in the village, 4 in the forest, 3 in the town");
+    assert_eq!(found, 16, "3 in the village, 4 in the forest, 3 in the town, 6 in the hollow");
 }
 
 #[test]
@@ -347,4 +348,22 @@ fn the_town_is_joined_to_the_forest_and_its_shops_quests_and_items_exist() {
         }
     }
     assert_eq!(sellers, 2, "the Blacksmith and the Trader");
+}
+
+#[test]
+fn the_hollow_is_joined_to_the_town_and_guarded_by_a_golem() {
+    let (_, town) = load("town");
+    let (_, hollow) = load("hollow");
+    assert!(town.warps.iter().any(|w| w.map == "hollow" && w.spawn == "door"), "the town needs a way into the cave");
+    assert!(hollow.warps.iter().any(|w| w.map == "town" && w.spawn == "mine_door"), "the cave needs a way out");
+    for kind in ["field", "bed", "barn", "npc", "tree"] {
+        assert_eq!(hollow.props_of(kind).count(), 0, "the hollow has no {kind}");
+    }
+    let golems = hollow.props_of("enemy").filter(|f| f.properties.get_str("kinds") == Some("golem")).count();
+    assert_eq!(golems, 1, "one golem guards the deepest room");
+    let items = engine_rpg::parse_items(include_str!("../assets/data/items.json")).expect("items.json is valid");
+    for p in hollow.props_of("pickup") {
+        let id = p.properties.get_str("item").unwrap();
+        assert!(items.get(id).is_some(), "hollow pickup '{}' gives unknown item '{id}'", p.name);
+    }
 }

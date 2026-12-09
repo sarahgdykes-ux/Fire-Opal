@@ -10,6 +10,8 @@
     "R": "#d92626",
     "c": "#f2e6bf",
     "o": "#e68019",
+    "s": "#8c8c99",
+    "S": "#59596b",
     "O": "#a64d0d"
   },
   "enemies": [
@@ -97,6 +99,28 @@
         "....ooookkcooo..",
         ".....oooccooo...",
         "......oooooo....",
+        "................",
+        "................"
+      ]
+    },
+    {
+      "id": "golem", "name": "Stone Golem",
+      "hp": 90, "attack": 12, "defense": 4, "speed": 2, "xp": 70,
+      "art": [
+        "................",
+        "................",
+        "....ssssssss....",
+        "...ssssssssss...",
+        "...ssoossooss...",
+        "...ssssssssss...",
+        "..SssssssssssS..",
+        ".SSssSssssSssSS.",
+        ".SS.ssssssss.SS.",
+        ".SS.ssSSSSss.SS.",
+        "....ssssssss....",
+        "....ss....ss....",
+        "....SS....SS....",
+        "...SSS....SSS...",
         "................",
         "................"
       ]
