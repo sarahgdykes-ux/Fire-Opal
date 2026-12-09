@@ -335,6 +335,10 @@ To use a new enemy, add it to `enemies.json` and put its id in a map's `kinds` p
 - Visibility and enabled states
 - UI manager for element lifecycle
 
+## Fixed-size canvas
+
+By default the engine draws at the window's size. A game can instead ask for a fixed canvas with `engine::run_with(game, engine::Config { canvas_size: Some((960, 540)), .. })`: the game always draws at that size and the engine scales it up to the window, centred, with black bars when the shapes differ (`ScaleMode::Fit`, any scale, nearest-neighbour) or at whole-number scales only (`ScaleMode::Integer`, via `engine.set_scale_mode`). The look is the same on every display, drawing costs the same however big the window is, and the mouse position is reported in canvas pixels. The sizing maths and the scaling copy are the pure, tested `engine_core::{Layout, ScaleMode, scale_blit}`. The RPG uses a 960x540 canvas in a 1280x720 window. `run(game)` is unchanged (window-sized drawing), so the platformer works as before.
+
 ## Building
 
 ```bash
