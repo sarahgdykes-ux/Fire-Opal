@@ -390,6 +390,10 @@ The tile art is generated in code so the example needs no asset files; swap in y
 
 The example opens a window; the FPS counter is in the window title. Debug builds use `opt-level = 1` (see the workspace `Cargo.toml`), since a software renderer is too slow with no optimization.
 
+### How the RPG example is laid out
+
+`examples/rpg/src/main.rs` only declares the modules and starts the game. The state of the whole game is `RpgGame` in `game.rs`; what it does is spread over `world.rs` (loading maps and dealing with what is in them), `actions.rs` (tools, beds, skill experience), `dialogue.rs` (talking, quests, shops), `screens.rs` (chest, crafting, ranch, controls, battle), `pause.rs`, `saving.rs` (slots, title screen, settings), `sound.rs`, and `frame.rs` (one frame: input, update, drawing). `art.rs` draws the pictures in code, `overlays.rs` the dialogue box and title screen, and `consts.rs` holds the fixed numbers. The individual screens (`shop_screen.rs`, `craft_screen.rs`, ...) and the pure rules in `engine-rpg` are unchanged. Tests live in `src/tests/`, one file per feature.
+
 ## Design Philosophy
 
 - **From-scratch implementation**: Core engine logic built from first principles for learning
