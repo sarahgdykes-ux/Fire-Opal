@@ -7,10 +7,10 @@ A custom 2D game engine built from scratch in Rust, designed for learning and cr
 The engine is built with a modular crate structure:
 
 - **engine-core**: Core math library (Vec2, Mat3, Rect, Color), time management, error types
-- **engine-ecs**: Entity Component System with entity pool, component storage, system scheduling, and world container
+- **engine-ecs**: Entity Component System with entity pool, component storage, system scheduling, and world container. A standalone crate: the `engine` loop and the examples don't use it yet (the RPG keeps its state in plain structs)
 - **engine-graphics**: Software rasterizer, sprite system, camera system, texture loading (PNG support), and animation system
 - **engine-tilemap**: Tile maps: tilesets (atlas PNGs), layered maps, CSV/ASCII loading, camera-aware rendering, and exact swept AABB-vs-tile collision
-- **engine-physics**: Rigid body dynamics, AABB colliders, collision detection/resolution, and spatial hash broadphase
+- **engine-physics**: Rigid body dynamics, AABB colliders, collision detection/resolution, and spatial hash broadphase. A standalone crate: the `engine` loop and the examples don't use it yet (the platformer and RPG use `engine-tilemap`'s tile collision)
 - **engine-input**: Keyboard, mouse, and input mapping system
 - **engine-audio**: Sound loading and playback using rodio. The `engine` crate opens the default sound device at start-up and exposes `engine.load_sound(name, Sound)` and `engine.play_sound(name, SoundSettings)`; with no sound device it stays silent instead of failing
 - **engine-tiled**: Reads maps saved from the [Tiled](https://www.mapeditor.org/) editor as JSON (no dependencies): tile layers, object layers, custom properties, `solid` tiles
@@ -21,9 +21,9 @@ The engine is built with a modular crate structure:
 ## Features
 
 ### Core Systems
-- **ECS Architecture**: Flexible entity-component-system for game object composition
+- **ECS** (`engine-ecs`, standalone, not yet used by the engine or examples): entity-component-system for game object composition
 - **Software Rasterizer**: CPU-based rendering with pixel/line/triangle drawing to in-memory framebuffer
-- **Physics Engine**: AABB collision detection, impulse-based resolution, spatial partitioning
+- **Physics** (`engine-physics`, standalone, not yet used by the engine or examples): AABB collision detection, impulse-based resolution, spatial partitioning
 - **Input System**: Keyboard, mouse, and action mapping with deadzone support
 - **Camera System**: 2D camera with position, zoom, rotation, smooth follow, and world/screen transforms. Draw with `renderer.fill_rect_world(camera, ...)`, `draw_line_world`, `draw_rect_world` (world space); the plain `fill_rect`/`draw_line` are screen space, for UI.
 - **UI System**: Buttons, labels, panels with hover/click states and z-ordering
@@ -38,7 +38,7 @@ The engine is built with a modular crate structure:
 - Frame-based animations
 - Animation play modes (Once, Loop, PingPong)
 
-The software rasterizer draws to an in-memory framebuffer, which the engine copies to the window each frame using [softbuffer](https://crates.io/crates/softbuffer). The framebuffer resizes with the window.
+The software rasterizer draws to an in-memory framebuffer, which the engine copies to the window each frame using [softbuffer](https://crates.io/crates/softbuffer). By default the framebuffer resizes with the window; a game can ask for a fixed-size canvas instead (see "Fixed-size canvas").
 
 ### Physics
 - Static, dynamic, and kinematic bodies
@@ -370,9 +370,9 @@ To get a zip without building locally, the **Windows build** workflow (`.github/
 ## Current Status
 
 The engine is functionally complete with:
-- ✅ Full ECS system
+- ✅ ECS crate (standalone, not yet used by the engine loop)
 - ✅ Software rasterizer (renders to memory)
-- ✅ Physics engine with collision
+- ✅ Physics crate with collision (standalone, not yet used by the engine loop)
 - ✅ Input system (keyboard, mouse, action mapping)
 - ✅ UI system (buttons, labels, panels)
 - ✅ Animation system
@@ -407,7 +407,7 @@ Run the game from the repository folder with a normal `cargo run -p rpg` (a debu
 ## Design Philosophy
 
 - **From-scratch implementation**: Core engine logic built from first principles for learning
-- **Data-oriented design**: ECS architecture for cache-friendly performance
+- **Data-oriented where it helps**: the ECS crate stores components for cache-friendly iteration; the example games currently use plain structs
 - **Modular structure**: Independent subsystems that can be used separately
 - **Cross-platform**: Uses winit for window management (Windows, Linux, macOS, Web via WASM)
 
@@ -419,7 +419,6 @@ Run the game from the repository folder with a normal `cargo run -p rpg` (a debu
 - Scene management
 - Particle system
 - Tiled: external tilesets, several tilesets per map, base64/compressed layers, infinite maps, animated tiles, tile flipping
-- Asset hot-reloading
 - More UI elements (sliders, text inputs, scroll views)
 - Animation events (e.g. footstep callbacks), blending and easing; Aseprite/atlas JSON import
 

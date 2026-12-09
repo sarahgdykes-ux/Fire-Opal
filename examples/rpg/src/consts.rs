@@ -2,16 +2,16 @@
 
 use super::*;
 
-/// World units per Tiled pixel: the 16px art is drawn at 2x.
-/// Gold in the purse at the start of a new game.
 /// How loud the sound effects are (0 to 1).
 pub(crate) const SFX_VOLUME: f32 = 0.5;
 /// Background music is quieter than the effects.
 pub(crate) const MUSIC_VOLUME: f32 = 0.25;
+/// Gold in the purse at the start of a new game.
 pub(crate) const START_GOLD: u32 = 100;
 /// How many fixed steps behind the hero a companion trails, and how close it may stand.
 pub(crate) const FOLLOW_STEPS: usize = 18;
 pub(crate) const FOLLOW_GAP: f32 = 26.0;
+/// World units per Tiled pixel: the 16px art is drawn at 2x.
 pub(crate) const SCALE: f32 = 2.0;
 pub(crate) const WALK_SPEED: f32 = 140.0;
 pub(crate) const PLAYER_BOX: f32 = 20.0; // collision box is a square around the body centre

@@ -7,10 +7,8 @@ license.workspace = true
 
 [dependencies]
 engine-core = { path = "../engine-core" }
-engine-ecs = { path = "../engine-ecs" }
 engine-graphics = { path = "../engine-graphics" }
 engine-tilemap = { path = "../engine-tilemap" }
-engine-physics = { path = "../engine-physics" }
 engine-input = { path = "../engine-input" }
 engine-audio = { path = "../engine-audio" }
 engine-ui = { path = "../engine-ui" }
