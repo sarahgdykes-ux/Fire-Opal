@@ -71,6 +71,11 @@ pub(crate) struct RpgGame {
     pub(crate) trail: VecDeque<Vec2>, // where the hero has been, for the companion to follow
     pub(crate) follower: Vec2,        // the companion's body centre in the world
     pub(crate) talk_shop: Option<String>, // the shop to open once the current conversation ends
+    /// Watches the assets folder when the files are read from disk (see `source.rs`).
+    pub(crate) watcher: Option<FileWatcher>,
+    pub(crate) watch_timer: f32,
+    /// Changed files waiting for a battle to end before they are reloaded.
+    pub(crate) pending_reload: Vec<String>,
 }
 
 impl RpgGame {
@@ -143,6 +148,9 @@ impl RpgGame {
             craft_screen: None,
             controls_screen: None,
             controls: Controls::new(),
+            watcher: hot_reload::make_watcher(),
+            watch_timer: 0.0,
+            pending_reload: Vec::new(),
             prompt_station: false,
             weather_time: 0.0,
             trail: VecDeque::new(),

@@ -26,17 +26,23 @@ pub(crate) struct Assets {
 
 impl Assets {
     pub(crate) fn load() -> Self {
-        let db = items::item_db();
-        let quests = quests::quest_db(&db, &creatures::species_db(&db));
-        Self {
+        Self::try_load().unwrap_or_else(|e| panic!("{e}"))
+    }
+
+    /// Like [`load`](Self::load), but says what is wrong with a data file
+    /// instead of stopping the game.
+    pub(crate) fn try_load() -> Result<Self, String> {
+        let db = items::try_item_db()?;
+        let quests = quests::try_quest_db(&db, &creatures::try_species_db(&db)?)?;
+        Ok(Self {
             tree_texture: Arc::new(make_tree_texture()),
             npc_sheet: make_character_sheet(NPC_SHIRT),
             item_sheet: items::make_item_sheet(),
             enemy_textures: enemies::all().iter().map(|k| (k.id, Arc::new(enemies::make_texture(k)))).collect(),
-            recipes: recipes::recipe_db(&db),
+            recipes: recipes::try_recipe_db(&db)?,
             db,
             quests,
-        }
+        })
     }
 
     pub(crate) fn enemy_texture(&self, id: &str) -> Option<Arc<Texture>> {
@@ -143,11 +149,12 @@ pub(crate) fn load_area(
     defeated: &HashSet<String>,
     opened: &HashSet<String>,
 ) -> Result<Area, String> {
-    let (_, text) = MAPS
+    let (_, embedded) = MAPS
         .iter()
         .find(|(n, _)| *n == name)
         .ok_or_else(|| format!("no map called '{name}'"))?;
-    let tiled = TiledMap::from_json_str(text).map_err(|e| format!("{name}: {e}"))?;
+    let text = source::text(&format!("{name}.json"), embedded)?;
+    let tiled = TiledMap::from_json_str(&text).map_err(|e| format!("{name}: {e}"))?;
     let tileset = make_tileset().with_solid(&tiled.solid_tile_ids());
     let map = TileMap::from_tiled(&tiled, tileset, SCALE).map_err(|e| format!("{name}: {e}"))?;
     let objects = MapObjects::from_tiled(&tiled, SCALE).map_err(|e| format!("{name}: {e}"))?;

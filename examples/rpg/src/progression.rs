@@ -35,9 +35,15 @@ pub fn validate(db: &SkillDb) -> Result<(), String> {
 
 /// The skills, read from `assets/data/skills.json`.
 pub fn skill_db() -> SkillDb {
-    let db = engine_rpg::parse_skills(include_str!("../assets/data/skills.json")).unwrap_or_else(|e| panic!("{e}"));
-    validate(&db).unwrap_or_else(|e| panic!("{e}"));
-    db
+    try_skill_db().unwrap_or_else(|e| panic!("{e}"))
+}
+
+/// Like [`skill_db`], but says what is wrong instead of stopping the game.
+pub fn try_skill_db() -> Result<SkillDb, String> {
+    let text = crate::source::text("data/skills.json", include_str!("../assets/data/skills.json"))?;
+    let db = engine_rpg::parse_skills(&text).map_err(|e| e.to_string())?;
+    validate(&db)?;
+    Ok(db)
 }
 
 /// Experience for `action` in `skill` (0 if the file doesn't say).

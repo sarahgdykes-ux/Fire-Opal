@@ -26,7 +26,13 @@ impl Tool {
 
 /// The crops, read from `assets/data/crops.json`.
 pub fn crop_db() -> CropDb {
-    engine_rpg::parse_crops(include_str!("../assets/data/crops.json")).unwrap_or_else(|e| panic!("{e}"))
+    try_crop_db().unwrap_or_else(|e| panic!("{e}"))
+}
+
+/// Like [`crop_db`], but says what is wrong instead of stopping the game.
+pub fn try_crop_db() -> Result<CropDb, String> {
+    let text = crate::source::text("data/crops.json", include_str!("../assets/data/crops.json"))?;
+    engine_rpg::parse_crops(&text).map_err(|e| e.to_string())
 }
 
 /// The colour of a ripe crop in the field.
