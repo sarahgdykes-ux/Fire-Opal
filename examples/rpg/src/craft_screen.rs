@@ -80,7 +80,7 @@ impl CraftScreen {
 
     pub fn draw(&self, renderer: &mut Renderer, recipes: &RecipeDb, items: &ItemDb, bag: &Inventory) {
         let (w, h) = (renderer.width() as f32, renderer.height() as f32);
-        let (pw, ph) = (560.0_f32.min(w - 20.0), 330.0_f32.min(h - 20.0));
+        let (pw, ph) = (560.0_f32.min(w - 20.0), 360.0_f32.min(h - 20.0));
         let rect = Rect::from_min_size(Vec2::new((w - pw) / 2.0, (h - ph) / 2.0), Vec2::new(pw, ph));
         renderer.fill_rect(rect, Color::new(0.05, 0.05, 0.12, 1.0));
         renderer.draw_rect(rect, Color::WHITE);
@@ -110,13 +110,14 @@ impl CraftScreen {
         if let Some(recipe) = self.list.selected().and_then(|i| list.get(i)) {
             let made = format!("Makes {} x{}", name_of(&recipe.output), recipe.qty);
             renderer.draw_text(x, detail_y, &made, Color::new(0.8, 0.9, 1.0, 1.0), 1);
-            let mut dx = x;
+            // One ingredient per line, so long names never run into each other.
+            renderer.draw_text(x, detail_y + 18, "Needs:", Color::new(0.7, 0.7, 0.75, 1.0), 1);
+            let mut line_y = detail_y + 32;
             for (item, need) in &recipe.inputs {
                 let have = bag.count(item);
                 let colour = if have >= *need { Color::new(0.6, 1.0, 0.6, 1.0) } else { Color::new(1.0, 0.6, 0.6, 1.0) };
-                let text = format!("{} {have}/{need}", name_of(item));
-                renderer.draw_text(dx, detail_y + 16, &text, colour, 1);
-                dx += text.len() as i32 * 6 + 16;
+                renderer.draw_text(x + 8, line_y, &format!("{}  {have}/{need}", name_of(item)), colour, 1);
+                line_y += 14;
             }
         }
         if !self.notice.is_empty() {
