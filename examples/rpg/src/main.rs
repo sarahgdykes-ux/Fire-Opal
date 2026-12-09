@@ -62,11 +62,12 @@ const PLAYER_BOX: f32 = 20.0; // collision box is a square around the body centr
 const FEET_OFFSET: f32 = PLAYER_BOX / 2.0; // box centre to the ground contact point
 
 /// Every map the game can load, by the name warps refer to.
-const MAPS: [(&str, &str); 4] = [
+const MAPS: [(&str, &str); 5] = [
     ("village", include_str!("../assets/village.json")),
     ("cabin", include_str!("../assets/cabin.json")),
     ("forest", include_str!("../assets/forest.json")),
     ("town", include_str!("../assets/town.json")),
+    ("hollow", include_str!("../assets/hollow.json")),
 ];
 /// How far in front of the player (world units) they can reach to talk.
 const TALK_REACH: f32 = 14.0;
@@ -92,7 +93,7 @@ const START_MAP: &str = "village";
 const START_SPAWN: &str = "start";
 const HERO_NAME: &str = "Hero";
 const FOE_SIZE: Vec2 = Vec2 { x: 28.0, y: 20.0 }; // touching this starts a battle
-const INDOOR_MAPS: [&str; 1] = ["cabin"]; // not tinted at night
+const INDOOR_MAPS: [&str; 2] = ["cabin", "hollow"]; // not tinted at night
 const DARKEST_NIGHT: f32 = 0.6; // how opaque the night tint gets
 const FLEE_COOLDOWN: f32 = 2.0; // seconds enemies leave you alone after you run or wake up
 

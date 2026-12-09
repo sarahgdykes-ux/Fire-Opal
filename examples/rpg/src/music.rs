@@ -14,6 +14,7 @@ pub enum Track {
     Cabin,
     Forest,
     Town,
+    Hollow,
     Battle,
 }
 
@@ -87,7 +88,7 @@ impl Tune {
 }
 
 impl Track {
-    pub const ALL: [Track; 5] = [Track::Village, Track::Cabin, Track::Forest, Track::Town, Track::Battle];
+    pub const ALL: [Track; 6] = [Track::Village, Track::Cabin, Track::Forest, Track::Town, Track::Hollow, Track::Battle];
 
     /// The name the tune is registered under with the engine.
     pub fn name(self) -> &'static str {
@@ -96,6 +97,7 @@ impl Track {
             Track::Cabin => "music_cabin",
             Track::Forest => "music_forest",
             Track::Town => "music_town",
+            Track::Hollow => "music_hollow",
             Track::Battle => "music_battle",
         }
     }
@@ -107,6 +109,7 @@ impl Track {
             "cabin" => Some(Track::Cabin),
             "forest" => Some(Track::Forest),
             "town" => Some(Track::Town),
+            "hollow" => Some(Track::Hollow),
             _ => None,
         }
     }
@@ -167,6 +170,17 @@ impl Track {
                 bass_wave: Wave::Triangle,
                 bass_volume: 0.6,
                 drums: true,
+            },
+            // Slow, low and dripping with echo, in D minor.
+            Track::Hollow => Tune {
+                bpm: 60.0,
+                melody: notes("D4/2 F4/2  A4/3 R/1  Bb4/2 A4/2  F4/3 R/1  D4/2 F4/2  A4/2 C5/2  E5/2 D5/2  A4/3 R/1"),
+                melody_wave: Wave::Sine,
+                melody_volume: 0.45,
+                bass: notes("D2/4  D2/4  Bb2/4  F2/4  D2/4  F2/4  A2/4  D2/4"),
+                bass_wave: Wave::Sine,
+                bass_volume: 0.6,
+                drums: false,
             },
             // Fast and driving, in E minor, with drums.
             Track::Battle => Tune {
@@ -320,6 +334,7 @@ mod tests {
         assert_eq!(Track::for_map("cabin"), Some(Track::Cabin));
         assert_eq!(Track::for_map("forest"), Some(Track::Forest));
         assert_eq!(Track::for_map("town"), Some(Track::Town));
+        assert_eq!(Track::for_map("hollow"), Some(Track::Hollow));
         assert_eq!(Track::for_map("nowhere"), None);
     }
 
