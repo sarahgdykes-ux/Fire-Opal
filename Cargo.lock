@@ -366,10 +366,8 @@ name = "engine"
 version = "0.1.0"
 dependencies = [
  "engine-core",
- "engine-ecs",
  "engine-graphics",
  "engine-input",
- "engine-physics",
  "engine-tilemap",
  "engine-ui",
  "softbuffer",

@@ -45,12 +45,12 @@ impl Weather {
     }
 
     /// The chance of each kind in a season, adding up to 1.
-    pub fn chances(season: Season) -> [(Weather, f32); 4] {
+    pub fn chances(season: Season) -> &'static [(Weather, f32)] {
         match season {
-            Season::Spring => [(Weather::Sunny, 0.45), (Weather::Cloudy, 0.2), (Weather::Rainy, 0.30), (Weather::Stormy, 0.05)],
-            Season::Summer => [(Weather::Sunny, 0.60), (Weather::Cloudy, 0.15), (Weather::Rainy, 0.15), (Weather::Stormy, 0.10)],
-            Season::Autumn => [(Weather::Sunny, 0.35), (Weather::Cloudy, 0.30), (Weather::Rainy, 0.30), (Weather::Stormy, 0.05)],
-            Season::Winter => [(Weather::Sunny, 0.35), (Weather::Cloudy, 0.30), (Weather::Snowy, 0.35), (Weather::Snowy, 0.0)],
+            Season::Spring => &[(Weather::Sunny, 0.45), (Weather::Cloudy, 0.2), (Weather::Rainy, 0.30), (Weather::Stormy, 0.05)],
+            Season::Summer => &[(Weather::Sunny, 0.60), (Weather::Cloudy, 0.15), (Weather::Rainy, 0.15), (Weather::Stormy, 0.10)],
+            Season::Autumn => &[(Weather::Sunny, 0.35), (Weather::Cloudy, 0.30), (Weather::Rainy, 0.30), (Weather::Stormy, 0.05)],
+            Season::Winter => &[(Weather::Sunny, 0.35), (Weather::Cloudy, 0.30), (Weather::Snowy, 0.35)],
         }
     }
 
@@ -63,7 +63,7 @@ impl Weather {
         let mut rng = Rng::new((day as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ 0x5EA5_0001);
         let roll = rng.next_f32();
         let mut total = 0.0;
-        for (weather, chance) in Self::chances(season) {
+        for &(weather, chance) in Self::chances(season) {
             total += chance;
             if roll < total {
                 return weather;
