@@ -20,6 +20,14 @@ resolver = "2"
 [profile.dev]
 opt-level = 1
 
+# The game draws every pixel on the CPU, so release builds matter a lot:
+# `cargo build --release -p rpg` is many times faster than a debug build.
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = true
+
 [workspace.package]
 version = "0.1.0"
 edition = "2021"
